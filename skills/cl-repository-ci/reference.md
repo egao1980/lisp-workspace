@@ -76,7 +76,7 @@ Pin a release tag (`v1.4`) when upstream has one, else the full SHA whose asd ma
 ### Native publish
 
 Reuse `egao1980/cl-repository/.github/workflows/publish-native-package.yml`.
-Honor `.asd` `:cl-repo` overlays — not a parallel YAML-only inventory.
+Honor the `.asd`: asdf-native `(:native-library …)` components and any `:cl-repo` custom overlays. Keep no parallel YAML-only inventory.
 
 Lisp load path = source publish: `setup-lisp` + `cl-repo:ensure-systems` of packager / oci-client (same as canned `ci` `phase: publish`). Binaries stay in `native-<os>-<arch>` artifacts → `lib/<os>-<arch>/`. Do **not** apt-install SBCL, bootstrap Quicklisp, or raw-`oras pull` the packager tarball. `packager-tag` defaults to `latest`. Do not pin `0.10.0` / `0.12.0` to dodge a missing `http-protocol`.
 
@@ -183,7 +183,7 @@ CI:
 | `.asd` drives `auto-package-spec` | Hardcoded `package-spec` in `publish-source.lisp` |
 | First-party publish from owning repo | First-party via cl-stack-systems import |
 | cl-stack-systems = third-party imports only | Hand-written `package-spec` / divergent publish scripts |
-| `:cl-repo` overlays in `.asd` | Overlay lists only in workflow YAML / Lisp |
+| asdf-native components (+ `:cl-repo` custom overlays) in `.asd` | Overlay lists only in workflow YAML / Lisp |
 | cl-stack-http / winhttp — OCI client CI | qlot as the install story for new packages |
 | canned `test-system.yml` / `ci` action | Copied `scripts/ci-install.lisp` per repo |
 

@@ -35,7 +35,7 @@ lisp-only overlay is not the universal manifest. `sync` stacks every matching
 unnamed overlay, generic first. Same specificity installs both, name order.
 `:ci :env` selects install and pre-test systems from an environment variable.
 
-New system shape (no `:cl-repo` unless overlays; `:oci` implied) → skill **asdf**.
+New system shape (natives as asdf-native `(:native-library …)` components; `:cl-repo` only for custom overlays; `:oci` implied) → skill **asdf**.
 
 Upstream: [cl-repository examples/06-asd-embedded-config](https://github.com/egao1980/cl-repository/tree/main/examples/06-asd-embedded-config).
 
@@ -54,7 +54,7 @@ Need to ship a Lisp system to ghcr.io/egao1980/cl-systems?
 ├─ Who owns the GitHub repo?
 │  ├─ egao1980/<first-party> → publish FROM THAT REPO
 │  │     source-only: publish-source.yml
-│  │     natives: reusable native publish + .asd :cl-repo overlays
+│  │     natives: reusable native publish + asdf-native components
 │  └─ third-party / unmodified → cl-stack-systems imports/<name>/qlfile
 │
 └─ Only consume deps in CI?
@@ -64,7 +64,7 @@ Need to ship a Lisp system to ghcr.io/egao1980/cl-systems?
 | Kind | Packaging metadata | Publish runner |
 |------|--------------------|----------------|
 | First-party **source-only** | your `.asd` | **owning repo** `publish-source.yml` |
-| First-party **with natives** | `.asd` `:cl-repo` overlays | owning repo + reusable native workflow |
+| First-party **with natives** | asdf-native `(:native-library …)` in the `.asd` (`:cl-repo` only for custom overlays) | owning repo + reusable native workflow |
 | Unmodified third-party | upstream `.asd` | cl-stack-systems `imports/` + shared publish |
 | Patched third-party (fork) | fork `.asd` | cl-stack-systems pin → `egao1980/<fork>` **or** publish from the fork |
 
@@ -127,7 +127,7 @@ After a green PR: merge then trigger publish — skill **[pr-merge-publish](../p
 
 ## Checklist
 
-- [ ] `.asd` honest `:version` / `:depends-on` / `:cl-repo` (overlays if native)
+- [ ] `.asd` honest `:version` / `:depends-on` / asdf-native components if native (`:cl-repo` only for custom overlays)
 - [ ] First-party protocol/backend/parity → `egao1980/<name>` exists (never workspace-only)
 - [ ] First-party source-only → owning-repo `publish-source.yml`
 - [ ] Third-party → cl-stack-systems `imports/`

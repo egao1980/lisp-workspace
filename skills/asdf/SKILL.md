@@ -22,7 +22,7 @@ Manual: [asdf.common-lisp.dev](https://asdf.common-lisp.dev/asdf.html) (ASDF 3.x
   :in-order-to ((test-op (test-op "foo/tests"))))
 ```
 
-Add `:properties (:cl-repo …)` **only** for native overlays (`:overlays` / `:cffi-libraries`). Never `:sources (("bar" :oci))`. Tests: **cl-unit-testing**. Publish: **cl-repository-ci**.
+Native libraries: `:defsystem-depends-on ("asdf-native")` + `(:native-library "name")` components; publish builds the platform overlays from them (cl-repository `docs/ci-native-publish.md`). Add `:properties (:cl-repo …)` **only** for a custom overlay (headers, data, flavours, extra platforms). Never `:sources (("bar" :oci))`. Tests: **cl-unit-testing**. Publish: **cl-repository-ci**.
 
 Then **create `egao1980/<name>` the same day** (`../../scripts/create-first-party-repo.sh`). No owning repo ⇒ never on GHCR. Workspace-only protocol/backend trees are forbidden.
 

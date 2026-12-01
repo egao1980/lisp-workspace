@@ -46,6 +46,17 @@ Personal accounts are **repo-scoped** — run once per `owner/repo` (separate di
 
 Requires `gh auth` with repo admin (or pass `-Token`). Installs under `C:\actions-runners\<owner>\<repo-name>\` (one dir + service per `owner/repo`). Re-run replaces an existing registration (`config.cmd --replace`); bump `-RunnerVer` to stage that release then overlay binaries (stamped in `.gha-runner-ver`). Optional `-RunnerName` (≤64 chars). Workflow target: `runs-on: [self-hosted, windows, x64, overlay]`.
 
+### macOS: self-hosted runner as the fallback for hosted macOS
+
+Hosted `macos-latest` jobs are sometimes cancelled without ever getting a runner (cl-repository#242). This Mac can take them instead: one runner per repo, as a launchd service under `~/actions-runners/<owner>/<repo>/`, labels `self-hosted, macOS, ARM64, cl-fallback`. Its jobs get their own `HOME`, so they don't touch your `~/.roswell`.
+
+```bash
+./.lisp-workspace/scripts/install-gha-runner-macos.sh egao1980/cl-repository
+./.lisp-workspace/scripts/install-gha-runner-macos.sh --remove egao1980/cl-repository
+```
+
+The script also sets the repo variable `SELF_HOSTED_MACOS=true`. With it, cl-repository's `test-system.yml` (and cl-repository's own `test.yml`) run the macOS test on this runner when the hosted macOS leg was cancelled with no runner. Fork PRs never do.
+
 ## Docs (this folder)
 
 | File | Role |

@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Tests for the cached-executable self-heal of lisp-mcp.sh and cl-stack-code.sh
+# (lisp-workspace#199). Runs both launchers under a temporary HOME and
+# XDG_CACHE_HOME with a fake `ros` on PATH, so nothing is downloaded and the
+# real caches under ~/.cache are never touched.
+#
+#   scripts/test-launcher-rebuild.sh
+#
+# Checks, for each launcher:
+#   - a planted executable that dies at start (the SBCL 2.4.11 / macOS 27.2
+#     "failed to allocate" exit) is rebuilt once, with one line, then runs;
+#   - a good cached executable with a matching stamp is not probed or rebuilt;
+#   - a changed OS / Lisp / client stamp re-probes a good executable without a rebuild;
+#   - a truncated executable is rebuilt;
+#   - a rebuild that still does not start fails after one build (no loop).
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/launcher-rebuild.XXXXXX")"
+trap 'rm -rf "$T"' EXIT
+export HOME="$T/home" XDG_CACHE_HOME="$T/cache" FAKE_LOG="$T/log"
+unset LISP_MCP_BIN LISP_MCP_SOURCE CL_STACK_CODE_BIN CL_REPOSITORY_DEST ROSWELL_HOME
+export LISP_MCP_VERSION=9.9.9 CL_STACK_CODE_VERSION=9.9.9
+mkdir -p "$HOME/.roswell/bin" "$HOME/.cl-repository-client/alexandria-1.0.1" "$XDG_CACHE_HOME"
+printf 'default.lisp\t0\tsbcl-bin\nsbcl-bin.version\t0\t2.4.11\n' >"$HOME/.roswell/config"
+
+# Fake Roswell: a "build" writes a shell script standing in for the dumped
+# executable (or, with FAKE_BAD_BUILD=1, one that still dies at start).
+cat >"$HOME/.roswell/bin/ros" <<'EOF'
+#!/usr/bin/env bash
+out="${LISP_MCP_OUTPUT:-}"
+[[ "${LISP_MCP_ACTION:-}" == build ]] || out=""
+[[ "${CL_STACK_CODE_PHASE:-}" == dump ]] && out="$CL_STACK_CODE_OUTPUT"
+[[ "${CL_STACK_CODE_PHASE:-}" == install ]] && exit 0
+[[ -n "$out" ]] || { echo "fake ros: unexpected call" >&2; exit 3; }
+echo build >>"$FAKE_LOG"
+if [[ "${FAKE_BAD_BUILD:-0}" == 1 ]]; then
+  printf '#!/bin/sh\necho "failed to allocate 1048576 bytes at 0x300100000" >&2\nexit 1\n' >"$out"
+else
+  printf '#!/bin/sh\necho "run $*" >>"%s"\necho "fake ok $*"\n' "$FAKE_LOG" >"$out"
+fi
+chmod +x "$out"
+EOF
+chmod +x "$HOME/.roswell/bin/ros"
+
+fails=0
+check() {  # check DESCRIPTION COMMAND...
+  if "${@:2}"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi
+}
+count() { grep -c -- "$1" "$FAKE_LOG" 2>/dev/null || true; }
+plant_broken() {
+  mkdir -p "$(dirname "$1")"
+  printf '#!/bin/sh\necho "failed to allocate 1048576 bytes at 0x300100000" >&2\nexit 1\n' >"$1"
+  chmod +x "$1"
+}
+
+run_case() {  # run_case NAME LAUNCHER BIN [launcher args]
+  local name="$1" launcher="$2" bin="$3"; shift 3
+  local out err b0 p0 status
+  : >"$FAKE_LOG"; rm -f "$bin" "$bin.stamp"
+
+  # 1. a planted executable that dies at start: one line, one rebuild, then it runs
+  plant_broken "$bin"
+  out="$("$launcher" "$@" hello 2>"$T/err")" || true; err="$(cat "$T/err")"
+  check "$name: broken cache rebuilt and run" [ "$out" = "fake ok ${*:+$* }hello" ]
+  check "$name: one rebuild" [ "$(count build)" = 1 ]
+  check "$name: one rebuild line" [ "$(grep -c 'does not start' <<<"$err")" = 1 ]
+  check "$name: stamp written" [ -f "$bin.stamp" ]
+
+  # 2. a good cache with a matching stamp: no probe, no rebuild, no message
+  b0="$(count build)"; p0="$(count 'run --version')"
+  out="$("$launcher" "$@" again 2>"$T/err")" || true
+  check "$name: good cache runs" [ "$out" = "fake ok ${*:+$* }again" ]
+  check "$name: good cache not rebuilt" [ "$(count build)" = "$b0" ]
+  check "$name: good cache not probed" [ "$(count 'run --version')" = "$p0" ]
+  check "$name: good cache is quiet" [ ! -s "$T/err" ]
+
+  # 3. the client changed (as an OS update would): probed again, not rebuilt
+  mkdir -p "$HOME/.cl-repository-client/babel-0.5.0"
+  "$launcher" "$@" x >/dev/null 2>&1 || true
+  check "$name: new stamp key re-probes" [ "$(count 'run --version')" = "$((p0 + 1))" ]
+  check "$name: new stamp key, still no rebuild" [ "$(count build)" = "$b0" ]
+  rmdir "$HOME/.cl-repository-client/babel-0.5.0"
+
+  # 4. a truncated executable (the first bytes of a real binary)
+  head -c 4096 /bin/ls >"$bin"; chmod +x "$bin"
+  out="$("$launcher" "$@" trunc 2>/dev/null)" || true
+  check "$name: truncated cache rebuilt and run" [ "$out" = "fake ok ${*:+$* }trunc" ]
+  check "$name: truncated cache, one more build" [ "$(count build)" = "$((b0 + 1))" ]
+
+  # 5. the rebuild does not start either: fail after one build, no loop
+  b0="$(count build)"; plant_broken "$bin"
+  status=0; FAKE_BAD_BUILD=1 "$launcher" "$@" nope >/dev/null 2>"$T/err" || status=$?
+  check "$name: still broken after rebuild fails" [ "$status" != 0 ]
+  check "$name: still broken, one build only" [ "$(count build)" = "$((b0 + 1))" ]
+  check "$name: still broken, says so" grep -q 'does not start either' "$T/err"
+}
+
+# lisp-mcp passes --root; give one so its output is predictable
+run_case lisp-mcp "$HERE/lisp-mcp.sh" "$XDG_CACHE_HOME/lisp-mcp/lisp-mcp-9.9.9" --root /r
+run_case cl-stack-code "$HERE/cl-stack-code.sh" \
+  "$XDG_CACHE_HOME/cl-stack-code/cl-stack-code-9.9.9-sbcl-bin-2.4.11"
+
+if [[ $fails -gt 0 ]]; then echo "$fails failed"; exit 1; fi
+echo "all passed"

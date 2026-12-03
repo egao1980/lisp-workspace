@@ -30,16 +30,27 @@
 # necessarily the one it was made for, so the daemon counts: per repository,
 # queued jobs minus runners that are still waiting for a job.
 #
-# Discovery and API budget: every pass ($POLL_SECONDS) looks at repositories
-# pushed in the last $ACTIVE_HOURS hours; every $COLD_EVERY passes also at
-# every repository whose workflows can route to cl-fallback (code search,
-# refreshed hourly), so scheduled and dispatched runs of quiet repositories
-# are found too. Each repository costs one request for its latest runs, plus
-# one per unfinished run. Requests carry ETags; a 304 costs no rate limit.
+# Discovery: each pass reads the owner's recently pushed repositories (one
+# ETag-cached request). A repository's runs are read every pass while it has
+# unfinished runs or right after a push; otherwise every $QUIET_SECONDS if it
+# was pushed in the last $ACTIVE_HOURS hours, and every $COLD_SECONDS if it
+# is only watched (its workflows can route to cl-fallback: code search,
+# refreshed hourly), so scheduled and dispatched runs are found too. Each read
+# costs one request for the latest runs, plus one per unfinished run.
+#
+# API budget: the dispatcher shares the owner's 5000 core requests an hour
+# with every other gh user. Requests carry ETags (a 304 is not charged). The
+# wait between passes stretches so that charged requests stay under
+# $TARGET_PER_HOUR; under $BUDGET_FLOOR remaining it is at least
+# $SLOW_SECONDS; under $BUDGET_RESERVE, or on a 403/429, the dispatcher
+# makes no requests until the reset or retry-after (one log line). Every
+# 10 minutes the log shows the dispatcher's own spend.
 #
 # Env: GHA_OWNER (egao1980), GHA_JIT_ROOT (~/actions-runners/jit),
 # RUNNER_VERSION, MAX_RUNNERS (2), POLL_SECONDS (30), ACTIVE_HOURS (6),
-# COLD_EVERY (4), HEARTBEAT_GIST, HEARTBEAT_SECONDS (120).
+# QUIET_SECONDS (180), COLD_SECONDS (900), TARGET_PER_HOUR (800),
+# BUDGET_FLOOR (1500), BUDGET_RESERVE (300), SLOW_SECONDS (300),
+# COLD_PER_PASS (10), HEARTBEAT_GIST, HEARTBEAT_SECONDS (120).
 # Runs under macOS /bin/bash 3.2: no associative arrays.
 set -euo pipefail
 
@@ -50,7 +61,13 @@ RUNNER_VERSION="${RUNNER_VERSION:-2.338.2}"
 MAX_RUNNERS="${MAX_RUNNERS:-2}"
 POLL_SECONDS="${POLL_SECONDS:-30}"
 ACTIVE_HOURS="${ACTIVE_HOURS:-6}"
-COLD_EVERY="${COLD_EVERY:-4}"
+QUIET_SECONDS="${QUIET_SECONDS:-180}"
+COLD_SECONDS="${COLD_SECONDS:-900}"
+TARGET_PER_HOUR="${TARGET_PER_HOUR:-800}"
+BUDGET_FLOOR="${BUDGET_FLOOR:-1500}"
+BUDGET_RESERVE="${BUDGET_RESERVE:-300}"
+SLOW_SECONDS="${SLOW_SECONDS:-300}"
+COLD_PER_PASS="${COLD_PER_PASS:-10}"
 HEARTBEAT_GIST="${HEARTBEAT_GIST:-ef9f21f0876e01546273d816012d48b7}"
 HEARTBEAT_SECONDS="${HEARTBEAT_SECONDS:-120}"
 # A runner that has not taken a job after this long, with nothing queued for
@@ -67,32 +84,6 @@ log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$LOG"; }
 die() { printf 'gha-jit-dispatcher: %s\n' "$*" >&2; exit 1; }
 
 token() { gh auth token; }
-
-# GET with an ETag cache: prints the body (cached on 304). $1 = API path.
-api_get() {
-  local path="$1" key etag_file body_file code
-  key="$(printf '%s' "$path" | shasum | cut -c1-16)"
-  etag_file="$ROOT/etags/$key.etag"
-  body_file="$ROOT/etags/$key.json"
-  local -a hdr=(-H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json")
-  [[ -s "$etag_file" && -s "$body_file" ]] && hdr+=(-H "If-None-Match: $(cat "$etag_file")")
-  code="$(curl -sS --max-time 30 -o "$body_file.new" -D "$body_file.hdr" -w '%{http_code}' "${hdr[@]}" \
-            "https://api.github.com/$path")" || return 1
-  case "$code" in
-    200) mv "$body_file.new" "$body_file"
-         grep -i '^etag:' "$body_file.hdr" | sed 's/^[Ee][Tt][Aa][Gg]: *//; s/\r$//' > "$etag_file" || true ;;
-    304) rm -f "$body_file.new" ;;
-    *)   rm -f "$body_file.new"; log "GET $path: HTTP $code"; return 1 ;;
-  esac
-  cat "$body_file"
-}
-
-active_repos() {
-  local since
-  since="$(date -u -v-"${ACTIVE_HOURS}"H +%FT%TZ)"
-  api_get "users/$OWNER/repos?sort=pushed&per_page=30" \
-    | jq -r --arg since "$since" '.[] | select(.pushed_at >= $since) | .full_name'
-}
 
 # Repositories whose workflows can put a job on cl-fallback: callers of the
 # shared test-system.yml, users of the macos-runner action, and any workflow
@@ -112,17 +103,165 @@ watched_repos() {
   cat "$f" 2>/dev/null || true
 }
 
-# Queued cl-fallback jobs, "repo job-id" lines, oldest first. $1 = 1 to scan
-# the watched repositories as well as the active ones.
+# ---- GitHub API, on a budget ------------------------------------------------
+#
+# Every REST call goes through api_req, which records "epoch code charged" in
+# $ROOT/requests and the latest x-ratelimit-remaining / -reset in
+# $ROOT/ratelimit. GETs carry the URL's stored ETag (If-None-Match); a 304 is
+# not charged to the primary rate limit. A 403/429 with retry-after, or with
+# no core requests left, sets $ROOT/backoff (epoch until which the loop
+# makes no requests).
+
+# $1 = response header file, $2 = HTTP code. Updates the budget files.
+api_note() {
+  local hdr="$1" code="$2" now rem reset retry
+  now="$(date +%s)"
+  rem="$(awk -F': *' 'tolower($1) == "x-ratelimit-remaining" { gsub(/\r/, "", $2); print $2 }' "$hdr" 2>/dev/null)"
+  reset="$(awk -F': *' 'tolower($1) == "x-ratelimit-reset" { gsub(/\r/, "", $2); print $2 }' "$hdr" 2>/dev/null)"
+  retry="$(awk -F': *' 'tolower($1) == "retry-after" { gsub(/\r/, "", $2); print $2 }' "$hdr" 2>/dev/null)"
+  printf '%s %s %s\n' "$now" "$code" "$([[ "$code" == 304 ]] && echo 0 || echo 1)" >> "$ROOT/requests"
+  [[ -n "$rem" && -n "$reset" ]] && echo "$rem $reset" > "$ROOT/ratelimit"
+  if [[ "$code" == 403 || "$code" == 429 ]]; then
+    if [[ -n "$retry" ]]; then echo $((now + retry)) > "$ROOT/backoff"
+    elif [[ "$rem" == 0 && -n "$reset" ]]; then echo $((reset + 5)) > "$ROOT/backoff"
+    elif [[ "$code" == 429 ]]; then echo $((now + 60)) > "$ROOT/backoff"
+    fi
+  fi
+}
+
+# True while a 403/429 or an empty budget says to make no requests.
+api_blocked() { (( $(cat "$ROOT/backoff" 2>/dev/null || echo 0) > $(date +%s) )); }
+
+# Any REST request: $1 = method, $2 = API path, rest = extra curl arguments.
+# Prints the body; fails on a non-2xx answer.
+api_req() {
+  local method="$1" path="$2" hdr body code; shift 2
+  api_blocked && return 1
+  hdr="$(mktemp "$ROOT/tmp.XXXXXX")"; body="$(mktemp "$ROOT/tmp.XXXXXX")"
+  code="$(curl -sS --max-time 30 -X "$method" -o "$body" -D "$hdr" -w '%{http_code}' \
+            -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+            "$@" "https://api.github.com/$path")" || code=000
+  api_note "$hdr" "$code"
+  cat "$body"; rm -f "$hdr" "$body"
+  [[ "$code" == 2* ]] || { log "$method $path: HTTP $code"; return 1; }
+}
+
+# GET with an ETag cache: prints the body (cached on 304). $1 = API path.
+api_get() {
+  local path="$1" key etag_file body_file code
+  api_blocked && return 1
+  key="$(printf '%s' "$path" | shasum | cut -c1-16)"
+  etag_file="$ROOT/etags/$key.etag"
+  body_file="$ROOT/etags/$key.json"
+  local -a hdr=(-H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json")
+  [[ -s "$etag_file" && -s "$body_file" ]] && hdr+=(-H "If-None-Match: $(cat "$etag_file")")
+  code="$(curl -sS --max-time 30 -o "$body_file.new" -D "$body_file.hdr" -w '%{http_code}' "${hdr[@]}" \
+            "https://api.github.com/$path")" || code=000
+  api_note "$body_file.hdr" "$code"
+  case "$code" in
+    200) mv "$body_file.new" "$body_file"
+         grep -i '^etag:' "$body_file.hdr" | sed 's/^[Ee][Tt][Aa][Gg]: *//; s/\r$//' > "$etag_file" || true ;;
+    304) rm -f "$body_file.new" ;;
+    *)   rm -f "$body_file.new"; log "GET $path: HTTP $code"; return 1 ;;
+  esac
+  cat "$body_file"
+}
+
+# Requests in the last $1 seconds: "total charged".
+api_spent() {
+  local since=$(( $(date +%s) - $1 ))
+  awk -v s="$since" '$1 >= s { n++; c += $3 } END { printf "%d %d\n", n, c }' "$ROOT/requests" 2>/dev/null
+}
+
+# Seconds to wait before the next pass, from the budget; logs why when the
+# wait is longer than usual. $1 = requests charged by the pass just made.
+api_wait() {
+  local charged="$1" now rem=5000 reset=0 until wait
+  now="$(date +%s)"
+  [[ -s "$ROOT/ratelimit" ]] && read -r rem reset < "$ROOT/ratelimit"
+  until="$(cat "$ROOT/backoff" 2>/dev/null || echo 0)"
+  # Spread the pass's cost so the dispatcher spends at most TARGET_PER_HOUR.
+  wait=$(( charged * 3600 / TARGET_PER_HOUR ))
+  (( wait < POLL_SECONDS )) && wait=$POLL_SECONDS
+  if (( reset > now && rem < BUDGET_FLOOR && wait < SLOW_SECONDS )); then wait=$SLOW_SECONDS; fi
+  if (( reset > now && rem < BUDGET_RESERVE )) && (( until < reset + 5 )); then until=$((reset + 5)); fi
+  if (( until > now + wait )); then
+    wait=$(( until - now ))
+    if [[ "$(cat "$ROOT/backoff.logged" 2>/dev/null)" != "$until" ]]; then
+      log "API budget: $rem core requests left; sleeping ${wait}s until $(date -u -r "$until" +%TZ)"
+      echo "$until" > "$ROOT/backoff.logged"
+    fi
+  fi
+  echo "$wait"
+}
+
+# Every 10 minutes: one log line with the dispatcher's own API spend.
+api_report() {
+  local now last n c rem='?' reset
+  now="$(date +%s)"; last="$(cat "$ROOT/requests.reported" 2>/dev/null || echo 0)"
+  (( now - last >= 600 )) || return 0
+  read -r n c <<< "$(api_spent 600)"
+  [[ -s "$ROOT/ratelimit" ]] && read -r rem reset < "$ROOT/ratelimit"
+  log "API: $n requests, $c charged in 10 min (~$((c * 6))/h charged); core remaining $rem"
+  echo "$now" > "$ROOT/requests.reported"
+  # Keep two hours of request records.
+  awk -v s=$((now - 7200)) '$1 >= s' "$ROOT/requests" > "$ROOT/requests.new" 2>/dev/null \
+    && mv "$ROOT/requests.new" "$ROOT/requests"
+}
+
+# ---- discovery ----------------------------------------------------------------
+#
+# Per repository, $ROOT/repos/<owner>_<name> holds "polled pushed hot": when
+# its runs were last read, its pushed_at then, and 1 while it has unfinished
+# runs. A repository is read this pass when it is hot, when its pushed_at
+# moved (a push starts runs), when it is active (pushed in $ACTIVE_HOURS)
+# and $QUIET_SECONDS have passed, or when it is only watched and
+# $COLD_SECONDS have passed.
+
+# "full_name pushed_at" of the owner's recently pushed repositories.
+active_repos() {
+  local since
+  since="$(date -u -v-"${ACTIVE_HOURS}"H +%FT%TZ)"
+  api_get "users/$OWNER/repos?sort=pushed&per_page=30" \
+    | jq -r --arg since "$since" '.[] | select(.pushed_at >= $since) | "\(.full_name) \(.pushed_at)"'
+}
+
+repo_state() { echo "$ROOT/repos/${1//\//_}"; }
+
+# Prints "repo" if it is due. $1 = repo, $2 = pushed_at (- if unknown),
+# $3 = interval for a quiet repository.
+repo_due() {
+  local repo="$1" pushed="$2" every="$3" polled=0 seen=- hot=0
+  [[ -s "$(repo_state "$repo")" ]] && read -r polled seen hot < "$(repo_state "$repo")"
+  if (( hot )) || { [[ "$pushed" != - && "$pushed" != "$seen" ]]; } \
+     || (( $(date +%s) - polled >= every )); then
+    echo "$repo"
+  fi
+}
+
+# Queued cl-fallback jobs, "repo job-id" lines, oldest first.
 fallback_jobs() {
-  local repos repo runs run cold="${1:-0}"
+  local active repo pushed runs run due
+  mkdir -p "$ROOT/repos"
   # The owner's repository list must be readable; one repository may fail.
-  repos="$(active_repos)" || return 1
-  if (( cold )); then repos="$(printf '%s\n%s\n' "$repos" "$(watched_repos)")"; fi
+  active="$(active_repos)" || return 1
+  due="$(
+    while read -r repo pushed; do
+      [[ -n "$repo" ]] && repo_due "$repo" "$pushed" "$QUIET_SECONDS"
+    done <<< "$active"
+    # At most $COLD_PER_PASS watched repositories a pass, longest unread first.
+    watched_repos | while read -r repo; do
+      grep -q "^$repo " <<< "$active" && continue
+      [[ -n "$(repo_due "$repo" - "$COLD_SECONDS")" ]] || continue
+      echo "$(cut -d' ' -f1 "$(repo_state "$repo")" 2>/dev/null || echo 0) $repo"
+    done | sort -n | head -n "$COLD_PER_PASS" | cut -d' ' -f2 || true
+  )"
   # shellcheck disable=SC2013 # repository names have no spaces
-  for repo in $(sort -u <<< "$repos"); do
+  for repo in $(sort -u <<< "$due"); do
+    pushed="$(awk -v r="$repo" '$1 == r { print $2 }' <<< "$active")"
     runs="$(api_get "repos/$repo/actions/runs?per_page=20" \
               | jq -r '.workflow_runs[] | select(.status != "completed") | .id')" || continue
+    echo "$(date +%s) ${pushed:--} $([[ -n "$runs" ]] && echo 1 || echo 0)" > "$(repo_state "$repo")"
     for run in $runs; do
       api_get "repos/$repo/actions/runs/$run/jobs?per_page=100" \
         | jq -r --arg repo "$repo" --arg label "$LABEL" \
@@ -181,8 +320,7 @@ slot_stop() {
   slot_alive "$1" && kill "$(cat "$d/pid")" 2>/dev/null || true
   id="$(cat "$d/id" 2>/dev/null || true)"; repo="$(cat "$d/repo" 2>/dev/null || true)"
   if [[ -n "$id" && -n "$repo" ]]; then
-    curl -sS -o /dev/null -X DELETE -H "Authorization: Bearer $TOKEN" \
-      "https://api.github.com/repos/$repo/actions/runners/$id" || true
+    api_req DELETE "repos/$repo/actions/runners/$id" > /dev/null || true
   fi
 }
 
@@ -194,9 +332,7 @@ start_jit_runner() {
   # job of the repository while this one is still queued.
   name="jit-$(hostname -s)-${repo##*/}"
   name="${name:0:40}-$job-$slot$RANDOM"
-  resp="$(curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
-           "https://api.github.com/repos/$repo/actions/runners/generate-jitconfig" \
-           -d "{\"name\":\"$name\",\"runner_group_id\":1,\"labels\":$LABELS,\"work_folder\":\"_work\"}")"
+  resp="$(api_req POST "repos/$repo/actions/runners/generate-jitconfig" -d "{\"name\":\"$name\",\"runner_group_id\":1,\"labels\":$LABELS,\"work_folder\":\"_work\"}" || true)"
   cfg="$(jq -r '.encoded_jit_config // empty' <<< "$resp")"
   if [[ -z "$cfg" ]]; then log "$repo job $job: no JIT config: $(jq -c '.message // .' <<< "$resp" | cut -c1-200)"; return 1; fi
   log "$repo job $job: slot $slot starts JIT runner $name"
@@ -214,17 +350,13 @@ heartbeat() {
   content="$(jq -cn --argjson t "$now" --argjson max "$MAX_RUNNERS" --argjson busy "$busy" \
                --argjson queued "$queued" '{time: $t, slots: $max, busy: $busy, queued: $queued}')"
   jq -n --arg c "$content" '{files: {"heartbeat.json": {content: $c}}}' \
-    | curl -sS --max-time 30 -o /dev/null -w '%{http_code}' -X PATCH \
-        -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
-        "https://api.github.com/gists/$HEARTBEAT_GIST" --data-binary @- | grep -q '^200$' \
+    | api_req PATCH "gists/$HEARTBEAT_GIST" --data-binary @- > /dev/null \
     || { log "heartbeat: gist update failed"; return 1; }
   echo "$now" > "$ROOT/heartbeat.sent"
 }
 
-PASS=0
 pass() {
   TOKEN="$(token)"
-  PASS=$((PASS + 1))
   local i now jobs line repo job queued busy=0 started
   now="$(date +%s)"
   for ((i = 1; i <= MAX_RUNNERS; i++)); do
@@ -238,7 +370,7 @@ pass() {
     fi
   done
   # Without a job list nothing is known: no heartbeat, the next pass retries.
-  jobs="$(fallback_jobs $(( PASS % COLD_EVERY == 1 || COLD_EVERY <= 1 )))" || return 1
+  jobs="$(fallback_jobs)" || return 1
   queued="$(grep -c . <<< "$jobs" || true)"
   # Runners still waiting for a job, per repository, cover that many jobs.
   for ((i = 1; i <= MAX_RUNNERS; i++)); do
@@ -368,14 +500,19 @@ case "${1:-}" in
          echo "last heartbeat: $(cat "$ROOT/heartbeat.sent" 2>/dev/null || echo never)"
          echo "active repositories:"; active_repos | sed 's/^/  /'
          echo "watched repositories: $(watched_repos | wc -l | tr -d ' ')"
-         echo "queued $LABEL jobs:"; fallback_jobs 1 | sed 's/^/  /' ;;
-  once) mkdir -p "$ROOT/etags"; PASS=0; pass; tail -5 "$LOG" 2>/dev/null || true ;;
+         echo "queued $LABEL jobs:"; fallback_jobs | sed 's/^/  /' ;;
+  once) mkdir -p "$ROOT/etags"; pass; tail -5 "$LOG" 2>/dev/null || true ;;
   run) mkdir -p "$ROOT/etags"
        trap stopped TERM INT
        log "dispatcher started (owner $OWNER, $MAX_RUNNERS slots)"
        while true; do
-         pass || log "pass failed"
-         sleep "$POLL_SECONDS" & wait $! || true
+         start="$(date +%s)"
+         if (( $(cat "$ROOT/backoff" 2>/dev/null || echo 0) <= start )); then
+           pass || log "pass failed"
+         fi
+         api_report
+         wait_s="$(api_wait "$(api_spent $(( $(date +%s) - start + 1 )) | cut -d' ' -f2)")"
+         sleep "$wait_s" & wait $! || true
        done ;;
   *) die "usage: $0 install|run|check|once|uninstall" ;;
 esac

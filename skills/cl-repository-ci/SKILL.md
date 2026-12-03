@@ -104,6 +104,8 @@ Need to ship a Lisp system to ghcr.io/egao1980/cl-systems?
 
 Canonical workflow: `uses: egao1980/cl-repository/.github/workflows/test-system.yml@main`. Compose YAML + `:ci` examples → [reference.md](reference.md).
 
+**macOS legs: self-hosted first** (cl-repository#253). egao1980 repos run macOS jobs on the user's Mac (label `cl-fallback`, JIT dispatcher) while its heartbeat is fresh, hosted macOS otherwise; fork PRs always hosted; repo variable `SELF_HOSTED_MACOS=false` = hosted only. `test-system.yml` does it for you. A workflow with its own macOS job adds a `route` job with `egao1980/cl-repository/.github/actions/macos-runner@main` (`mode: ${{ vars.SELF_HOSTED_MACOS }}`) and `runs-on: ${{ fromJSON(needs.route.outputs.map)[matrix.os] || matrix.os }}`. Never put `runs-on: [self-hosted, …]` directly or add a starved-leg fallback. Native darwin builds pin arm64 + `MACOSX_DEPLOYMENT_TARGET` so both runners build the same overlay. Details: lisp-workspace README "macOS".
+
 Phase 1 = `cl-repo sync`. Phase 2 = `cl-repo test` (`asdf:test-system`; a system with no test-op exits 0). Native jobs are `cl-repo grovel` and `cl-repo publish --overlay`.
 
 `setup-lisp`: Ubuntu runs in the `ci-base` **job container** (ros/SBCL/client baked in; `shell: bash` — container default is `sh`). Not a Docker *action* — its SBCL does not survive into later steps. Job containers are Linux-only: macOS/Windows install and `actions/cache` Roswell + the client tree keyed on the **resolved semver** (never `:latest`). Custom jobs use `setup-lisp`, not `setup-client` + `setup-roswell`.
@@ -133,4 +135,5 @@ After a green PR: merge then trigger publish — skill **[pr-merge-publish](../p
 - [ ] Third-party → cl-stack-systems `imports/`
 - [ ] Natives → reusable native workflow in the **owning** repo
 - [ ] Consumer CI: self-only checkout + canned workflow — **no copied Lisp**
+- [ ] Own macOS jobs → `route` job with the `macos-runner` action (self-hosted first, hosted backup)
 - [ ] Packager **latest**; QUICKSTART updated if user-facing

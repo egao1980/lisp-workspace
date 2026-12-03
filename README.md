@@ -48,12 +48,12 @@ Requires `gh auth` with repo admin (or pass `-Token`). Installs under `C:\action
 
 ### macOS: this Mac as the fallback for hosted macOS
 
-Hosted `macos-latest` jobs are sometimes cancelled without ever getting a runner (cl-repository#242). Then cl-repository's `test-system.yml` (and cl-repository's own `test.yml`) queue the macOS test again for a runner labelled `cl-fallback`. They do that only when the repo variable `SELF_HOSTED_MACOS` is `true`, and never for a fork's PR.
+Hosted `macos-latest` jobs are sometimes cancelled without ever getting a runner (cl-repository#242). Then cl-repository's `test-system.yml` (and cl-repository's own `test.yml`) queue the macOS test again for a runner labelled `cl-fallback`. This is on for every repository owned by egao1980 (a user account has no org-level variables, and new repos never got the variable: cl-repository#247); the repo variable `SELF_HOSTED_MACOS=false` turns it off, and elsewhere `true` turns it on. Never for a fork's PR. The starved leg is `continue-on-error`, so the run's result is the self-hosted job's; a GitHub-cancelled leg still shows as a failed check in the PR list.
 
 A personal account cannot share one runner between repositories, so a daemon does it: [`scripts/gha-jit-dispatcher.sh`](scripts/gha-jit-dispatcher.sh) (launchd agent `dev.egao1980.gha-jit-dispatcher`). Every 5 minutes it lists the repos pushed in the last 6 hours and their queued `cl-fallback` jobs. For each job it creates a just-in-time runner for that repo, which runs the one job and exits. The requests carry ETags, so a 304 costs no rate limit. Jobs run with `HOME=~/actions-runners/jit/home`, apart from your own `~/.roswell`.
 
 ```bash
-./.lisp-workspace/scripts/gha-jit-dispatcher.sh install    # runner, agent, SELF_HOSTED_MACOS on every repo that calls test-system.yml
+./.lisp-workspace/scripts/gha-jit-dispatcher.sh install    # runner, agent (also sets SELF_HOSTED_MACOS=true; no longer needed for egao1980 repos)
 ./.lisp-workspace/scripts/gha-jit-dispatcher.sh check      # active repos and queued fallback jobs
 ./.lisp-workspace/scripts/gha-jit-dispatcher.sh uninstall
 ```

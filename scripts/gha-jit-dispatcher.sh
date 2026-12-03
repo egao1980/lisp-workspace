@@ -114,12 +114,15 @@ watched_repos() {
 
 # $1 = response header file, $2 = HTTP code. Updates the budget files.
 api_note() {
-  local hdr="$1" code="$2" now rem reset retry
+  local hdr="$1" code="$2" now rem reset retry res
   now="$(date +%s)"
   rem="$(awk -F': *' 'tolower($1) == "x-ratelimit-remaining" { gsub(/\r/, "", $2); print $2 }' "$hdr" 2>/dev/null)"
   reset="$(awk -F': *' 'tolower($1) == "x-ratelimit-reset" { gsub(/\r/, "", $2); print $2 }' "$hdr" 2>/dev/null)"
   retry="$(awk -F': *' 'tolower($1) == "retry-after" { gsub(/\r/, "", $2); print $2 }' "$hdr" 2>/dev/null)"
+  res="$(awk -F': *' 'tolower($1) == "x-ratelimit-resource" { gsub(/\r/, "", $2); print $2 }' "$hdr" 2>/dev/null)"
   printf '%s %s %s\n' "$now" "$code" "$([[ "$code" == 304 ]] && echo 0 || echo 1)" >> "$ROOT/requests"
+  # Only the core budget counts: gist updates, for one, have their own.
+  [[ "$res" == core ]] || { rem=''; reset=''; }
   [[ -n "$rem" && -n "$reset" ]] && echo "$rem $reset" > "$ROOT/ratelimit"
   if [[ "$code" == 403 || "$code" == 429 ]]; then
     if [[ -n "$retry" ]]; then echo $((now + retry)) > "$ROOT/backoff"
@@ -154,13 +157,13 @@ api_get() {
   etag_file="$ROOT/etags/$key.etag"
   body_file="$ROOT/etags/$key.json"
   local -a hdr=(-H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json")
-  [[ -s "$etag_file" && -s "$body_file" ]] && hdr+=(-H "If-None-Match: $(cat "$etag_file")")
+  [[ -s "$etag_file" && -s "$body_file" ]] && hdr+=(-H "If-None-Match: $(head -1 "$etag_file")")
   code="$(curl -sS --max-time 30 -o "$body_file.new" -D "$body_file.hdr" -w '%{http_code}' "${hdr[@]}" \
             "https://api.github.com/$path")" || code=000
   api_note "$body_file.hdr" "$code"
   case "$code" in
     200) mv "$body_file.new" "$body_file"
-         grep -i '^etag:' "$body_file.hdr" | sed 's/^[Ee][Tt][Aa][Gg]: *//; s/\r$//' > "$etag_file" || true ;;
+         grep -i '^etag:' "$body_file.hdr" | sed 's/^[Ee][Tt][Aa][Gg]: *//; s/\r$//' | tail -1 > "$etag_file" || true ;;
     304) rm -f "$body_file.new" ;;
     *)   rm -f "$body_file.new"; log "GET $path: HTTP $code"; return 1 ;;
   esac

@@ -47,12 +47,51 @@ lisp_key() {  # the Roswell default Lisp and its version, e.g. sbcl-bin-2.4.11
   impl="$(ros_config default.lisp)"
   impl="${impl:-sbcl-bin}"
   ver="$(ros_config "$impl.version")"
+  # "system" is whatever sbcl is on PATH; --version is answered by the runtime
+  # alone, before any Lisp starts
+  if [[ "$ver" == system && "$impl" == sbcl* ]]; then
+    ver="$(sbcl --version 2>/dev/null | awk '{ print $2; exit }')" || true
+  fi
   echo "${impl}-${ver:-unknown}"
 }
 
+LISP_KEY="$(lisp_key)"
 if [[ -n "${CL_STACK_CODE_BIN:-}" ]]; then BIN="$CL_STACK_CODE_BIN"
-else BIN="$CACHE/cl-stack-code-$VERSION-$(lisp_key)"; fi
+else BIN="$CACHE/cl-stack-code-$VERSION-$LISP_KEY"; fi
 NATIVES="$BIN.natives"
+STAMP="$BIN.stamp"
+PROBE_TIMEOUT="${CL_STACK_CODE_PROBE_TIMEOUT:-20}"
+
+# The sidecar stamp records the Lisp, OS release, arch and cl-repo client the
+# executable last started under. When one of them (or the executable) changes,
+# `$BIN --version` runs once with a timeout; an executable that no longer
+# starts (an SBCL runtime after an OS update, a truncated file) is rebuilt
+# once (lisp-workspace#199).
+stamp_key() {
+  local client="${CL_REPOSITORY_DEST:-$HOME/.cl-repository-client}" ck=none
+  # shellcheck disable=SC2012 # the names only, for a checksum
+  [[ -d "$client" ]] && ck="$(ls "$client" | cksum | awk '{ print $1 }')"
+  printf 'version=%s lisp=%s os=%s-%s arch=%s client=%s size=%s\n' "$VERSION" "$LISP_KEY" \
+    "$(uname -s)" "$(uname -r)" "$(uname -m)" "$ck" "$(wc -c <"$BIN" | tr -d ' ')"
+}
+
+stamp_ok() { [[ -f "$STAMP" && ! "$BIN" -nt "$STAMP" && "$(cat "$STAMP")" == "$(stamp_key)" ]]; }
+
+write_stamp() { stamp_key >"$STAMP.tmp.$$" && mv -f "$STAMP.tmp.$$" "$STAMP"; }
+
+with_timeout() {  # with_timeout SECONDS CMD...: 124 or 142 when it ran out of time
+  local secs="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then timeout "$secs" "$@"
+  elif command -v perl >/dev/null 2>&1; then perl -e 'alarm shift; exec @ARGV or exit 127' "$secs" "$@"
+  else "$@"; fi
+}
+
+PROBE_LOG=""
+probe() {  # does $BIN start? `--version`, stdin closed; its stderr goes to $PROBE_LOG
+  [[ -x "$BIN" ]] || return 1
+  PROBE_LOG="${TMPDIR:-/tmp}/cl-stack-code-probe.$$"
+  with_timeout "$PROBE_TIMEOUT" "$BIN" --version </dev/null >/dev/null 2>"$PROBE_LOG"
+}
 
 stale() {  # true when $BIN is missing or a foreign library it reopens is gone; $1 = quiet
   [[ -x "$BIN" ]] || return 0
@@ -106,8 +145,9 @@ build() {  # build $BIN once: under a lock, into a temporary file, then renamed
     sleep 3
   done
   local status=0
-  if stale quiet || [[ "${FORCE_BUILD:-0}" == 1 ]]; then
-    echo "cl-stack-code: building $BIN (cl-stack-code $VERSION from ghcr.io; later starts are instant)" >&2
+  # REBUILD=1 (the executable did not start): unless another run rebuilt it meanwhile
+  if stale quiet || [[ "${FORCE_BUILD:-0}" == 1 ]] || { [[ "${REBUILD:-0}" == 1 ]] && ! probe; }; then
+    [[ "${REBUILD:-0}" == 1 ]] || echo "cl-stack-code: building $BIN (cl-stack-code $VERSION from ghcr.io; later starts are instant)" >&2
     if launch_build "$tmp"; then
       mv -f "$tmp" "$BIN"
       if [[ -f "$tmp.natives" ]]; then mv -f "$tmp.natives" "$NATIVES"; else rm -f "$NATIVES"; fi
@@ -126,20 +166,43 @@ build() {  # build $BIN once: under a lock, into a temporary file, then renamed
   return $status
 }
 
+ensure_bin() {  # make $BIN an executable that starts: build it when missing or stale, rebuild once when it does not start
+  local status=0 why
+  if stale; then build || return 1; fi
+  stamp_ok && return 0
+  probe || status=$?
+  case $status in
+    0) rm -f "$PROBE_LOG"; write_stamp; return 0 ;;
+    124|142) rm -f "$PROBE_LOG"
+             echo "cl-stack-code: $BIN did not answer --version in ${PROBE_TIMEOUT}s; starting it anyway" >&2
+             return 0 ;;
+  esac
+  why="$(head -1 "$PROBE_LOG" 2>/dev/null || true)"
+  echo "cl-stack-code: $BIN does not start (exit $status${why:+: $why}); rebuilding it" >&2
+  REBUILD=1 build || { rm -f "$PROBE_LOG"; return 1; }
+  status=0; probe || status=$?
+  if [[ $status != 0 ]]; then
+    echo "cl-stack-code: the rebuilt $BIN does not start either (exit $status):" >&2
+    cat "$PROBE_LOG" >&2 2>/dev/null || true
+    rm -f "$PROBE_LOG"; return 1
+  fi
+  rm -f "$PROBE_LOG"; write_stamp
+}
+
 version_ge() {  # version_ge A B: A >= B (dotted numbers)
   [[ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" == "$2" ]]
 }
 
 case "${1:-}" in
   --build)
-    FORCE_BUILD=1 build; exit $? ;;
+    FORCE_BUILD=1 build && ensure_bin; exit $? ;;
   --which)
-    if stale; then build; fi
+    ensure_bin || exit 1
     echo "$BIN"; exit 0 ;;
   --acp)
     version_ge "$VERSION" "$ACP_MIN" \
       || die "--acp (editors over the Agent Client Protocol) needs cl-stack-code >= $ACP_MIN; this launcher pins $VERSION (set CL_STACK_CODE_VERSION when $ACP_MIN is published)" ;;
 esac
 
-if stale; then build; fi
+ensure_bin || exit 1
 exec "$BIN" "$@"

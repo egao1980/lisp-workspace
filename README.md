@@ -151,6 +151,7 @@ cl-stack-code.sh --which    # print the executable path; builds it first when mi
 - **When it builds.** The first run builds the executable, which takes about two minutes. `bootstrap.sh` builds it ahead of time. After that, a start takes well under a second.
 - **Pinned version.** The launcher pins the cl-stack-code version in one place, `VERSION` in the script. Override it with `CL_STACK_CODE_VERSION`.
 - **Rebuilds.** The executable's name carries the version and the Roswell Lisp, so a new pin or a new SBCL builds a new executable and removes the old one. It also rebuilds when a native library it reopens at startup is gone, for example libuv or libcrypto after a cl-repo client upgrade.
+- **Self-heal.** A stamp beside the executable (`<executable>.stamp`) records the Lisp, OS release, arch and cl-repo client it last started under. When one of them changes, the launcher runs `--version` once (20 s timeout). An executable that no longer starts, such as an SBCL 2.4.11 build after the macOS 27.2 update, or a truncated file, is rebuilt once, with one line on stderr. `lisp-mcp.sh` does the same. `scripts/test-launcher-rebuild.sh` tests both launchers under a temporary HOME.
 - **Output.** Build output goes to stderr. The executable prints no banner.
 
 ### CLI
@@ -226,7 +227,7 @@ Tracked at the workspace root (cl-workspace), not generated: `CLAUDE.md` (`@.lis
 
 Re-run the script after adding a skill or rule.
 
-**MCP.** The script also links `.mcp.json` (Claude Code) and `.cursor/mcp.json` (Cursor) to [`mcp/`](mcp/): both start the first-party [`lisp-mcp`](https://github.com/egao1980/lisp-mcp) through [`scripts/lisp-mcp.sh`](scripts/lisp-mcp.sh), rooted at the workspace, as two servers: `lisp-code` (`--tools code`: source, edit, output) and `lisp-image` (`--tools image`: repl, debug, inspect, jobs, output). An agent that only reads and edits loads only the `lisp-code` tool definitions. The launcher installs the published `lisp-mcp` from GHCR into `~/.cache/lisp-mcp/` and runs a dumped executable (built on first start, or by `bootstrap.sh`). `LISP_MCP_SOURCE=checkout` runs the workspace checkouts instead, for working on lisp-mcp itself. Skill **lisp-mcp-tooling**.
+**MCP.** The script also links `.mcp.json` (Claude Code) and `.cursor/mcp.json` (Cursor) to [`mcp/`](mcp/): both start the first-party [`lisp-mcp`](https://github.com/egao1980/lisp-mcp) through [`scripts/lisp-mcp.sh`](scripts/lisp-mcp.sh), rooted at the workspace, as two servers: `lisp-code` (`--tools code`: source, edit, output) and `lisp-image` (`--tools image`: repl, debug, inspect, jobs, output). An agent that only reads and edits loads only the `lisp-code` tool definitions. The launcher installs the published `lisp-mcp` from GHCR into `~/.cache/lisp-mcp/` and runs a dumped executable (built on first start, or by `bootstrap.sh`). After an OS, SBCL or client update it checks once that the executable still starts and rebuilds it if not. `LISP_MCP_SOURCE=checkout` runs the workspace checkouts instead, for working on lisp-mcp itself. Skill **lisp-mcp-tooling**.
 
 ## Dev Container
 

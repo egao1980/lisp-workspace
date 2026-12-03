@@ -46,19 +46,31 @@ Personal accounts are **repo-scoped** — run once per `owner/repo` (separate di
 
 Requires `gh auth` with repo admin (or pass `-Token`). Installs under `C:\actions-runners\<owner>\<repo-name>\` (one dir + service per `owner/repo`). Re-run replaces an existing registration (`config.cmd --replace`); bump `-RunnerVer` to stage that release then overlay binaries (stamped in `.gha-runner-ver`). Optional `-RunnerName` (≤64 chars). Workflow target: `runs-on: [self-hosted, windows, x64, overlay]`.
 
-### macOS: this Mac as the fallback for hosted macOS
+### macOS: this Mac runs macOS CI first
 
-Hosted `macos-latest` jobs are sometimes cancelled without ever getting a runner (cl-repository#242). Then cl-repository's `test-system.yml` (and cl-repository's own `test.yml`) queue the macOS test again for a runner labelled `cl-fallback`. This is on for every repository owned by egao1980 (a user account has no org-level variables, and new repos never got the variable: cl-repository#247); the repo variable `SELF_HOSTED_MACOS=false` turns it off, and elsewhere `true` turns it on. Never for a fork's PR. The starved leg is `continue-on-error`, so the run's result is the self-hosted job's; a GitHub-cancelled leg still shows as a failed check in the PR list.
+macOS jobs of egao1980 repositories run on this Mac first, and on hosted macOS only when it is away (cl-repository#253; before that, hosted `macos-latest` legs were sometimes cancelled without ever getting a runner, #242). A small Linux `route` job (cl-repository [`.github/actions/macos-runner`](https://github.com/egao1980/cl-repository/blob/main/.github/actions/macos-runner/action.yml)) maps `macos-latest` to `[self-hosted, macOS, ARM64, cl-fallback]` when all of these hold, and leaves it alone otherwise:
 
-A personal account cannot share one runner between repositories, so a daemon does it: [`scripts/gha-jit-dispatcher.sh`](scripts/gha-jit-dispatcher.sh) (launchd agent `dev.egao1980.gha-jit-dispatcher`). Every 5 minutes it lists the repos pushed in the last 6 hours and their queued `cl-fallback` jobs. For each job it creates a just-in-time runner for that repo, which runs the one job and exits. The requests carry ETags, so a 304 costs no rate limit. Jobs run with `HOME=~/actions-runners/jit/home`, apart from your own `~/.roswell`.
+- the repository is owned by egao1980 (elsewhere the repo variable `SELF_HOSTED_MACOS=true` opts in);
+- `SELF_HOSTED_MACOS` is not `false` (the escape hatch: hosted only);
+- the event runs no fork code: a fork's pull request, any `pull_request_target`, and a fork's `workflow_run` go hosted, so fork code never runs on this Mac;
+- the dispatcher's heartbeat is under 10 minutes old.
+
+cl-repository's `test-system.yml` and `test.yml` and llama-cpp's `test.yml`, `native-check.yml` and `publish-oci.yml` use it. A job queued on the Mac just before it went away (asleep) waits for it and starts when it is back. If that is too slow, re-run with `SELF_HOSTED_MACOS=false`.
+
+A personal account cannot share one runner between repositories, so a daemon does it: [`scripts/gha-jit-dispatcher.sh`](scripts/gha-jit-dispatcher.sh) (launchd agent `dev.egao1980.gha-jit-dispatcher`). Every 30 seconds it looks for queued `cl-fallback` jobs in the repos pushed in the last 6 hours. Every 2 minutes it also checks every repo whose workflows can route there (found by code search, refreshed hourly), so scheduled and dispatched runs of quiet repos are found too. For each job it creates a just-in-time runner for that repo, which runs one job and exits. The requests carry ETags, so a 304 costs no rate limit.
+
+- **Heartbeat:** every 2 minutes, after a pass that could read GitHub, it rewrites `heartbeat.json` in the public gist [egao1980/ef9f21f0…](https://gist.github.com/egao1980/ef9f21f0876e01546273d816012d48b7) (`{"time", "slots", "busy", "queued"}`). On stop (SIGTERM) it writes `"time": 0`, so routing switches to hosted at once. Route jobs read the raw file without a token.
+- **Capacity:** 2 runners at once (`MAX_RUNNERS`; M4, 10 cores, 16 GB: two 4 GB SBCL images or two llama.cpp builds). Each slot, `~/actions-runners/jit/slots/N`, has its own runner copy and its own `HOME` (Roswell, caches, `.gitconfig`), apart from your own `~/.roswell`. The work folder is deleted before and after each job.
+- **Toolchain:** `install` checks the Xcode Command Line Tools, `gh`, `jq`, `git`, `cmake` and `ninja`, and installs the missing brew tools. Native builds pin arm64 and `MACOSX_DEPLOYMENT_TARGET` (llama-cpp: 26.0, what hosted `macos-latest` builds) and check each dylib, so the Mac and hosted runners publish the same overlay.
 
 ```bash
-./.lisp-workspace/scripts/gha-jit-dispatcher.sh install    # runner, agent (also sets SELF_HOSTED_MACOS=true; no longer needed for egao1980 repos)
-./.lisp-workspace/scripts/gha-jit-dispatcher.sh check      # active repos and queued fallback jobs
+./.lisp-workspace/scripts/gha-jit-dispatcher.sh install    # toolchain, runner, slots, agent
+./.lisp-workspace/scripts/gha-jit-dispatcher.sh check      # slots, heartbeat, queued cl-fallback jobs
 ./.lisp-workspace/scripts/gha-jit-dispatcher.sh uninstall
+launchctl kickstart -k gui/$(id -u)/dev.egao1980.gha-jit-dispatcher   # restart; running jobs keep going
 ```
 
-Log: `~/actions-runners/jit/dispatcher.log`. For a permanent runner on one repo instead, use [`scripts/install-gha-runner-macos.sh`](scripts/install-gha-runner-macos.sh).
+Log: `~/actions-runners/jit/dispatcher.log`; a slot's runner log: `~/actions-runners/jit/slots/N/runner.log`. For a permanent runner on one repo instead, use [`scripts/install-gha-runner-macos.sh`](scripts/install-gha-runner-macos.sh).
 
 ## Docs (this folder)
 

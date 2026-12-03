@@ -119,7 +119,8 @@ fallback_jobs() {
   # The owner's repository list must be readable; one repository may fail.
   repos="$(active_repos)" || return 1
   if (( cold )); then repos="$(printf '%s\n%s\n' "$repos" "$(watched_repos)")"; fi
-  for repo in $(sort -u <<< "$repos"); do  # repository names have no spaces
+  # shellcheck disable=SC2013 # repository names have no spaces
+  for repo in $(sort -u <<< "$repos"); do
     runs="$(api_get "repos/$repo/actions/runs?per_page=20" \
               | jq -r '.workflow_runs[] | select(.status != "completed") | .id')" || continue
     for run in $runs; do
@@ -189,8 +190,10 @@ start_jit_runner() {
   local slot="$1" repo="$2" job="$3" d name resp cfg
   d="$(slot_dir "$slot")"
   slot_prepare "$slot"
-  name="jit-$(hostname -s)-${repo##*/}-$job"
-  name="${name:0:64}"
+  # Unique per start: the runner made for one job may be running another
+  # job of the repository while this one is still queued.
+  name="jit-$(hostname -s)-${repo##*/}"
+  name="${name:0:40}-$job-$slot$RANDOM"
   resp="$(curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
            "https://api.github.com/repos/$repo/actions/runners/generate-jitconfig" \
            -d "{\"name\":\"$name\",\"runner_group_id\":1,\"labels\":$LABELS,\"work_folder\":\"_work\"}")"

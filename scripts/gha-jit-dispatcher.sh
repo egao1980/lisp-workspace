@@ -43,14 +43,16 @@
 # wait between passes stretches so that charged requests stay under
 # $TARGET_PER_HOUR; under $BUDGET_FLOOR remaining it is at least
 # $SLOW_SECONDS; under $BUDGET_RESERVE, or on a 403/429, the dispatcher
-# makes no requests until the reset or retry-after (one log line). Every
+# makes no requests until the reset or retry-after (one log line). Before
+# throttling it reads GET /rate_limit (not charged) and re-reads it every
+# $RECHECK_SECONDS while throttled. Every
 # 10 minutes the log shows the dispatcher's own spend.
 #
 # Env: GHA_OWNER (egao1980), GHA_JIT_ROOT (~/actions-runners/jit),
 # RUNNER_VERSION, MAX_RUNNERS (2), POLL_SECONDS (30), ACTIVE_HOURS (6),
 # QUIET_SECONDS (180), COLD_SECONDS (900), TARGET_PER_HOUR (800),
 # BUDGET_FLOOR (1500), BUDGET_RESERVE (300), SLOW_SECONDS (300),
-# COLD_PER_PASS (10), HEARTBEAT_GIST, HEARTBEAT_SECONDS (120).
+# COLD_PER_PASS (10), RECHECK_SECONDS (150), HEARTBEAT_GIST, HEARTBEAT_SECONDS (120).
 # Runs under macOS /bin/bash 3.2: no associative arrays.
 set -euo pipefail
 
@@ -68,6 +70,7 @@ BUDGET_FLOOR="${BUDGET_FLOOR:-1500}"
 BUDGET_RESERVE="${BUDGET_RESERVE:-300}"
 SLOW_SECONDS="${SLOW_SECONDS:-300}"
 COLD_PER_PASS="${COLD_PER_PASS:-10}"
+RECHECK_SECONDS="${RECHECK_SECONDS:-150}"
 HEARTBEAT_GIST="${HEARTBEAT_GIST:-ef9f21f0876e01546273d816012d48b7}"
 HEARTBEAT_SECONDS="${HEARTBEAT_SECONDS:-120}"
 # A runner that has not taken a job after this long, with nothing queued for
@@ -125,15 +128,30 @@ api_note() {
   [[ "$res" == core ]] || { rem=''; reset=''; }
   [[ -n "$rem" && -n "$reset" ]] && echo "$rem $reset" > "$ROOT/ratelimit"
   if [[ "$code" == 403 || "$code" == 429 ]]; then
-    if [[ -n "$retry" ]]; then echo $((now + retry)) > "$ROOT/backoff"
-    elif [[ "$rem" == 0 && -n "$reset" ]]; then echo $((reset + 5)) > "$ROOT/backoff"
-    elif [[ "$code" == 429 ]]; then echo $((now + 60)) > "$ROOT/backoff"
+    if [[ -n "$retry" ]]; then echo "$((now + retry)) retry" > "$ROOT/backoff"
+    elif [[ "$rem" == 0 && -n "$reset" ]]; then echo "$((reset + 5)) core" > "$ROOT/backoff"
+    elif [[ "$code" == 429 ]]; then echo "$((now + 60)) retry" > "$ROOT/backoff"
     fi
   fi
 }
 
 # True while a 403/429 or an empty budget says to make no requests.
-api_blocked() { (( $(cat "$ROOT/backoff" 2>/dev/null || echo 0) > $(date +%s) )); }
+api_blocked() { (( $(api_backoff) > $(date +%s) )); }
+api_backoff() { cut -d' ' -f1 "$ROOT/backoff" 2>/dev/null || echo 0; }
+
+# The core budget from GET /rate_limit, which is not charged: writes
+# $ROOT/ratelimit and, if the budget is back, drops a core backoff.
+api_rate_check() {
+  local core
+  TOKEN="${TOKEN:-$(token)}"
+  core="$(curl -sS --max-time 30 -H "Authorization: Bearer $TOKEN" https://api.github.com/rate_limit \
+            | jq -r '.resources.core | "\(.remaining) \(.reset)"' 2>/dev/null)" || return 1
+  [[ "$core" =~ ^[0-9]+\ [0-9]+$ ]] || return 1
+  echo "$core" > "$ROOT/ratelimit"
+  if (( ${core%% *} >= BUDGET_RESERVE )) && grep -q ' core$' "$ROOT/backoff" 2>/dev/null; then
+    rm -f "$ROOT/backoff"
+  fi
+}
 
 # Any REST request: $1 = method, $2 = API path, rest = extra curl arguments.
 # Prints the body; fails on a non-2xx answer.
@@ -182,18 +200,31 @@ api_wait() {
   local charged="$1" now rem=5000 reset=0 until wait
   now="$(date +%s)"
   [[ -s "$ROOT/ratelimit" ]] && read -r rem reset < "$ROOT/ratelimit"
-  until="$(cat "$ROOT/backoff" 2>/dev/null || echo 0)"
+  until="$(api_backoff)"
   # Spread the pass's cost so the dispatcher spends at most TARGET_PER_HOUR.
   wait=$(( charged * 3600 / TARGET_PER_HOUR ))
   (( wait < POLL_SECONDS )) && wait=$POLL_SECONDS
+  # Before slowing down, read the budget itself: headers may be another
+  # resource's or an old window's.
+  if (( (reset > now && rem < BUDGET_FLOOR) || until > now + wait )); then
+    api_rate_check || true
+    rem=5000 reset=0
+    [[ -s "$ROOT/ratelimit" ]] && read -r rem reset < "$ROOT/ratelimit"
+    until="$(api_backoff)"
+  fi
   if (( reset > now && rem < BUDGET_FLOOR && wait < SLOW_SECONDS )); then wait=$SLOW_SECONDS; fi
-  if (( reset > now && rem < BUDGET_RESERVE )) && (( until < reset + 5 )); then until=$((reset + 5)); fi
+  if (( reset > now && rem < BUDGET_RESERVE )) && (( until < reset + 5 )); then
+    until=$((reset + 5)); echo "$until core" > "$ROOT/backoff"
+  fi
   if (( until > now + wait )); then
     wait=$(( until - now ))
     if [[ "$(cat "$ROOT/backoff.logged" 2>/dev/null)" != "$until" ]]; then
       log "API budget: $rem core requests left; sleeping ${wait}s until $(date -u -r "$until" +%TZ)"
       echo "$until" > "$ROOT/backoff.logged"
     fi
+    # Throttled: look again every $RECHECK_SECONDS (the loop skips passes
+    # until the backoff ends or /rate_limit lifts it).
+    (( wait > RECHECK_SECONDS )) && wait=$RECHECK_SECONDS
   fi
   echo "$wait"
 }
@@ -510,7 +541,7 @@ case "${1:-}" in
        log "dispatcher started (owner $OWNER, $MAX_RUNNERS slots)"
        while true; do
          start="$(date +%s)"
-         if (( $(cat "$ROOT/backoff" 2>/dev/null || echo 0) <= start )); then
+         if (( $(api_backoff) <= start )); then
            pass || log "pass failed"
          fi
          api_report

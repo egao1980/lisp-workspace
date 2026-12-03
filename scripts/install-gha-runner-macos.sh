@@ -11,7 +11,8 @@
 # The runner's jobs get HOME=<runner dir>/home, so setup-lisp's Roswell, SBCL
 # and caches stay out of your own ~/.roswell and ~/.cache.
 # After registering, the repo variable SELF_HOSTED_MACOS=true turns the
-# fallback job of test-system.yml on for that repo.
+# fallback job of test-system.yml on for that repo (egao1980 repos have it on
+# by default, cl-repository#247).
 #
 # Needs: gh authenticated with admin on the repo (registration token,
 # variables). Env: RUNNER_VERSION (default below).

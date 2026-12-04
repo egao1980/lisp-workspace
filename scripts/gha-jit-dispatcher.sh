@@ -23,10 +23,10 @@
 # away waits for it (up to GitHub's 24 hours) and starts when it is back.
 #
 # Slots: up to $MAX_RUNNERS runners at once, each in its own directory
-# ($ROOT/slots/N: a clone of the runner, its own HOME with its own Roswell,
-# caches and ~/.gitconfig, so parallel jobs share nothing). The work folder
-# is deleted before and after every job: each job starts from a clean
-# checkout. A JIT runner takes any queued job of its repository, not
+# ($ROOT/slots/N: a clone of the runner and its own HOME, so parallel jobs
+# share nothing). The work folder is deleted before and after every job, and
+# HOME is emptied before every job, keeping only content-addressed download
+# caches ($HOME_KEEP): each job starts as clean as on a hosted runner. A JIT runner takes any queued job of its repository, not
 # necessarily the one it was made for, so the daemon counts: per repository,
 # queued jobs minus runners that are still waiting for a job.
 #
@@ -52,7 +52,8 @@
 # RUNNER_VERSION, MAX_RUNNERS (2), POLL_SECONDS (30), ACTIVE_HOURS (6),
 # QUIET_SECONDS (180), COLD_SECONDS (900), TARGET_PER_HOUR (800),
 # BUDGET_FLOOR (1500), BUDGET_RESERVE (300), SLOW_SECONDS (300),
-# COLD_PER_PASS (10), RECHECK_SECONDS (150), HEARTBEAT_GIST, HEARTBEAT_SECONDS (120).
+# COLD_PER_PASS (10), RECHECK_SECONDS (150), HEARTBEAT_GIST, HEARTBEAT_SECONDS (120),
+# HOME_KEEP (Library/Caches/Homebrew .cache/uv .npm/_cacache).
 # Runs under macOS /bin/bash 3.2: no associative arrays.
 set -euo pipefail
 
@@ -319,11 +320,47 @@ slot_waiting() {
   slot_alive "$1" && ! grep -q 'Running job:' "$(slot_dir "$1")/runner.log" 2>/dev/null
 }
 
+# Slot $1's HOME starts empty for every job, as on a hosted runner
+# (lisp-workspace#206: a cl-repository store kept from an earlier job mixed
+# package lines). Only called while the slot has no runner. The Lisp is
+# Homebrew's (outside HOME); what jobs need in HOME (~/.roswell, the
+# installed systems, fasls, oras) comes back from actions/cache, which
+# downloads it on every job anyway. Kept: $HOME_KEEP, download caches whose
+# entries are named by content, so a stale entry cannot be picked up.
+# The old HOME is renamed at once and deleted in the background.
+HOME_KEEP="${HOME_KEEP:-Library/Caches/Homebrew .cache/uv .npm/_cacache}"
+slot_home_reset() {
+  local d old k; d="$(slot_dir "$1")"
+  [[ -n "$1" && "$d" == "$ROOT/slots/"* ]] || return 1
+  if [[ -d "$d/home" ]]; then
+    old="$d/home.old.$(date +%s)$RANDOM"
+    mv "$d/home" "$old"
+  fi
+  mkdir -p "$d/home"
+  [[ -n "${old:-}" ]] || return 0
+  for k in $HOME_KEEP; do
+    [[ -d "$old/$k" ]] || continue
+    mkdir -p "$(dirname "$d/home/$k")"
+    mv "$old/$k" "$d/home/$k"
+  done
+  ( slot_home_sweep "$1" ) > /dev/null 2>&1 &
+}
+
+# Delete slot $1's old HOMEs (Go's module cache is read-only: chmod first).
+slot_home_sweep() {
+  local d o; d="$(slot_dir "$1")"
+  for o in "$d"/home.old.*; do
+    [[ -d "$o" ]] || continue
+    chmod -R u+w "$o" 2>/dev/null || true
+    rm -rf "$o" 2>/dev/null || true
+  done
+}
+
 # A fresh runner directory for slot $1: APFS clone of the runner template,
-# its own HOME. Keeps HOME (Roswell, caches) across jobs.
+# an empty HOME (slot_home_reset).
 slot_prepare() {
   local d; d="$(slot_dir "$1")"
-  mkdir -p "$d/home"
+  slot_home_reset "$1"
   if ! grep -qx "$RUNNER_VERSION" "$d/runner/.runner-version" 2>/dev/null; then
     rm -rf "$d/runner"
     cp -cR "$ROOT/runner" "$d/runner"

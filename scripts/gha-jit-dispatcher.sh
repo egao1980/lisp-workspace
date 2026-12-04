@@ -34,9 +34,12 @@
 # ETag-cached request). A repository's runs are read every pass while it has
 # unfinished runs or right after a push; otherwise every $QUIET_SECONDS if it
 # was pushed in the last $ACTIVE_HOURS hours, and every $COLD_SECONDS if it
-# is only watched (its workflows can route to cl-fallback: code search,
-# refreshed hourly), so scheduled and dispatched runs are found too. Each read
-# costs one request for the latest runs, plus one per unfinished run.
+# is only watched (its workflows can route to cl-fallback: code search over
+# default branches, plus repositories of the owner's open pull requests that
+# change .github/, refreshed hourly), so scheduled, dispatched and re-run jobs
+# are found too. A repository with unfinished runs stays hot (read every
+# pass) even after it leaves both lists. Each read costs one request for the
+# latest runs, plus one per unfinished run; unchanged ones are 304s.
 #
 # API budget: the dispatcher shares the owner's 5000 core requests an hour
 # with every other gh user. Requests carry ETags (a 304 is not charged). The
@@ -91,7 +94,8 @@ token() { gh auth token; }
 
 # Repositories whose workflows can put a job on cl-fallback: callers of the
 # shared test-system.yml, users of the macos-runner action, and any workflow
-# naming the label. Refreshed hourly (code search allows 10 requests a minute).
+# naming the label, plus pr_repos. Refreshed hourly (code search allows 10
+# requests a minute).
 watched_repos() {
   local f="$ROOT/watched" q
   if [[ ! -s "$f" ]] || (( $(date +%s) - $(stat -f %m "$f") > 3600 )); then
@@ -102,9 +106,33 @@ watched_repos() {
       done
       echo "$OWNER/cl-repository"
     } | sort -u > "$f.new" || { log "watched repositories: search failed"; rm -f "$f.new"; }
-    [[ -s "$f.new" ]] && mv "$f.new" "$f"
+    if [[ -s "$f.new" ]]; then
+      pr_repos "$f.new" > "$f.prs.new" && mv "$f.prs.new" "$f.prs"
+      rm -f "$f.prs.new"
+      sort -u "$f.new" "$f.prs" 2>/dev/null > "$f.all" && mv "$f.all" "$f.new"
+      mv "$f.new" "$f"
+    fi
   fi
   cat "$f" 2>/dev/null || true
+}
+
+# Code search sees only default branches, so a repository whose routing is
+# only on a pull request branch is not found (lisp-workspace#208). This adds
+# the repositories of the owner's open pull requests that change .github/:
+# one search request (search budget, not core), and for each pull request
+# in a repository not in $1, its file list (ETag-cached: a 304 once seen).
+pr_repos() {
+  local known="$1" repo n
+  api_req GET "search/issues?q=user:$OWNER+is:pr+is:open+archived:false&per_page=100" \
+    | jq -r '.items[] | "\(.repository_url | sub(".*/repos/"; "")) \(.number)"' \
+    | while read -r repo n; do
+        [[ -n "$repo" ]] || continue
+        grep -qx "$repo" "$known" && continue
+        if api_get "repos/$repo/pulls/$n/files?per_page=100" \
+             | jq -e 'any(.[]; .filename | startswith(".github/"))' > /dev/null; then
+          echo "$repo"
+        fi
+      done | sort -u
 }
 
 # ---- GitHub API, on a budget ------------------------------------------------
@@ -251,7 +279,8 @@ api_report() {
 # runs. A repository is read this pass when it is hot, when its pushed_at
 # moved (a push starts runs), when it is active (pushed in $ACTIVE_HOURS)
 # and $QUIET_SECONDS have passed, or when it is only watched and
-# $COLD_SECONDS have passed.
+# $COLD_SECONDS have passed. Hot repositories are read even when neither
+# list has them (hot_repos).
 
 # "full_name pushed_at" of the owner's recently pushed repositories.
 active_repos() {
@@ -262,6 +291,19 @@ active_repos() {
 }
 
 repo_state() { echo "$ROOT/repos/${1//\//_}"; }
+
+# Repositories marked hot (unfinished runs) and read in the last 24 hours.
+hot_repos() {
+  local f b polled seen hot now
+  now="$(date +%s)"
+  for f in "$ROOT/repos/${OWNER}"_*; do
+    [[ -s "$f" ]] || continue
+    read -r polled seen hot < "$f" || continue
+    b="${f##*/}"
+    (( hot && now - polled < 86400 )) && echo "$OWNER/${b#"${OWNER}"_}"
+  done
+  return 0
+}
 
 # Prints "repo" if it is due. $1 = repo, $2 = pushed_at (- if unknown),
 # $3 = interval for a quiet repository.
@@ -276,7 +318,7 @@ repo_due() {
 
 # Queued cl-fallback jobs, "repo job-id" lines, oldest first.
 fallback_jobs() {
-  local active repo pushed runs run due
+  local active repo pushed runs run due hot
   mkdir -p "$ROOT/repos"
   # The owner's repository list must be readable; one repository may fail.
   active="$(active_repos)" || return 1
@@ -284,9 +326,18 @@ fallback_jobs() {
     while read -r repo pushed; do
       [[ -n "$repo" ]] && repo_due "$repo" "$pushed" "$QUIET_SECONDS"
     done <<< "$active"
+    # Hot repositories stay due every pass even after they leave both lists
+    # (a job still queued after the active window, lisp-workspace#208);
+    # after 24 hours without a successful read (the longest GitHub queues
+    # a job) they drop.
+    hot_repos | while read -r repo; do
+      grep -q "^$repo " <<< "$active" || echo "$repo"
+    done
     # At most $COLD_PER_PASS watched repositories a pass, longest unread first.
+    hot="$(hot_repos)"
     watched_repos | while read -r repo; do
       grep -q "^$repo " <<< "$active" && continue
+      grep -qx "$repo" <<< "$hot" && continue
       [[ -n "$(repo_due "$repo" - "$COLD_SECONDS")" ]] || continue
       echo "$(cut -d' ' -f1 "$(repo_state "$repo")" 2>/dev/null || echo 0) $repo"
     done | sort -n | head -n "$COLD_PER_PASS" | cut -d' ' -f2 || true
@@ -571,6 +622,7 @@ case "${1:-}" in
          echo "last heartbeat: $(cat "$ROOT/heartbeat.sent" 2>/dev/null || echo never)"
          echo "active repositories:"; active_repos | sed 's/^/  /'
          echo "watched repositories: $(watched_repos | wc -l | tr -d ' ')"
+         echo "  from open pull requests: $(tr '\n' ' ' 2>/dev/null < "$ROOT/watched.prs")"
          echo "queued $LABEL jobs:"; fallback_jobs | sed 's/^/  /' ;;
   once) mkdir -p "$ROOT/etags"; pass; tail -5 "$LOG" 2>/dev/null || true ;;
   run) mkdir -p "$ROOT/etags"

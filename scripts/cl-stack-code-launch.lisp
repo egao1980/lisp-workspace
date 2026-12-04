@@ -137,13 +137,24 @@ workspace checkouts."
       ;; cl-stack-code/acp (--acp) has deps of its own (acp-protocol,
       ;; acp-backend-stdio) that the core does not pull in
       ;; (egao1980/cl-stack-code#38).
+      ;; CL_STACK_CODE_PROVIDERS (e.g. "llama-cpp vllm-cpp"): the optional
+      ;; in-process provider systems (cl-stack-code#80), installed only, never
+      ;; dumped: the binary loads one when a model designator names it.
       (uiop:symbol-call :cl-repo :ensure-system-dependencies "cl-stack-code"
-                        :with (list "cl-stack-code/acp") :also-tests nil :default-source :oci)
+                        :with (cons "cl-stack-code/acp" (provider-systems))
+                        :also-tests nil :default-source :oci)
       (with-open-file (out registry-file :direction :output :if-exists :supersede)
         (with-standard-io-syntax
           (let ((*print-readably* nil))
             (prin1 (dump-registry systems client-dirs version) out)
             (terpri out)))))))
+
+(defun provider-systems ()
+  "cl-stack-code/<name> for each name in CL_STACK_CODE_PROVIDERS."
+  (mapcar (lambda (name) (format nil "cl-stack-code/~A" name))
+          (remove "" (uiop:split-string (env "CL_STACK_CODE_PROVIDERS" "")
+                                        :separator '(#\Space #\, #\Tab))
+                  :test #'string=)))
 
 (defun load-and-dump ()
   (let* ((version (required-env "CL_STACK_CODE_VERSION"))

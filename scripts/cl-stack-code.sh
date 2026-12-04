@@ -6,7 +6,9 @@
 #   cl-stack-code.sh --build      install cl-stack-code from ghcr.io and write the executable
 #   cl-stack-code.sh --which      print the executable path (building it when missing)
 #
-# Env: CL_STACK_CODE_VERSION (OCI tag, default below), CL_STACK_CODE_BIN (executable path).
+# Env: CL_STACK_CODE_VERSION (OCI tag, default below), CL_STACK_CODE_BIN (executable path),
+# CL_STACK_CODE_PROVIDERS (in-process model providers to install with it: "llama-cpp",
+# "vllm-cpp", or both; their own executable, named with a +llama-cpp suffix; >= 0.18.0).
 # The first run builds the executable (cl-stack-code and deps from ghcr.io through the
 # cl-repository client) into ~/.cache/cl-stack-code/; bootstrap.sh does it ahead of time.
 # The executable's name carries the version and the Lisp, so bumping VERSION or
@@ -55,9 +57,16 @@ lisp_key() {  # the Roswell default Lisp and its version, e.g. sbcl-bin-2.4.11
   echo "${impl}-${ver:-unknown}"
 }
 
+providers_suffix() {  # CL_STACK_CODE_PROVIDERS="llama-cpp vllm-cpp" -> +llama-cpp+vllm-cpp (sorted)
+  local list="${CL_STACK_CODE_PROVIDERS:-}" p out=""
+  # shellcheck disable=SC2086 # split the list on spaces and commas
+  for p in $(printf '%s\n' ${list//,/ } | sort -u); do out="$out+$p"; done
+  echo "$out"
+}
+
 LISP_KEY="$(lisp_key)"
 if [[ -n "${CL_STACK_CODE_BIN:-}" ]]; then BIN="$CL_STACK_CODE_BIN"
-else BIN="$CACHE/cl-stack-code-$VERSION-$LISP_KEY"; fi
+else BIN="$CACHE/cl-stack-code-$VERSION-$LISP_KEY$(providers_suffix)"; fi
 NATIVES="$BIN.natives"
 STAMP="$BIN.stamp"
 PROBE_TIMEOUT="${CL_STACK_CODE_PROBE_TIMEOUT:-20}"
@@ -151,10 +160,17 @@ build() {  # build $BIN once: under a lock, into a temporary file, then renamed
     if launch_build "$tmp"; then
       mv -f "$tmp" "$BIN"
       if [[ -f "$tmp.natives" ]]; then mv -f "$tmp.natives" "$NATIVES"; else rm -f "$NATIVES"; fi
-      # older executables (other versions or Lisps) are dead weight
+      # older executables (other versions or Lisps) with the same providers
+      # are dead weight; other provider sets are other executables
       if [[ -z "${CL_STACK_CODE_BIN:-}" ]]; then
-        find "$CACHE" -maxdepth 1 -name 'cl-stack-code-*' ! -name "$(basename "$BIN")" \
-          ! -name "$(basename "$BIN").*" ! -name '*.lock' -exec rm -f {} + 2>/dev/null || true
+        local suffix; suffix="$(providers_suffix)"
+        if [[ -n "$suffix" ]]; then
+          find "$CACHE" -maxdepth 1 -name "cl-stack-code-*$suffix" ! -name "$(basename "$BIN")" \
+            -exec rm -f {} {}.natives {}.stamp \; 2>/dev/null || true
+        else
+          find "$CACHE" -maxdepth 1 -name 'cl-stack-code-*' ! -name '*+*' ! -name "$(basename "$BIN")" \
+            ! -name "$(basename "$BIN").*" ! -name '*.lock' -exec rm -f {} + 2>/dev/null || true
+        fi
       fi
     else
       status=$?

@@ -76,4 +76,3 @@ for f in /tmp/grpc/*.tar.gz; do tar xzf "$f" -C "$DEST/"; done
 - [README cl-protobufs](https://github.com/egao1980/cl-protobufs#readme) — Protocol Buffers для Common Lisp
 - [README grpc](https://github.com/egao1980/grpc#readme) — gRPC-обёртка
 - Devcontainer-фича Roswell: [egao1980/features](https://github.com/egao1980/features)
-- Подробности сборки и ошибки: [LESSONS_LEARNED.md](../LESSONS_LEARNED.md)

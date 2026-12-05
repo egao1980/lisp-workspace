@@ -1,15 +1,15 @@
 ---
 name: cl-repository-ci
 description: >-
-  cl-repo CI/publish: .asd :cl-repo, canned test-system.yml / publish-source.yml,
-  owning-repo first-party, cl-stack-systems third-party. Use before GH Actions,
-  OCI publish, or fork-vs-import.
+  cl-repo CI/publish: the cl-repo CLI, .asd :cl-repo, canned test-system.yml /
+  publish-source.yml, consumer CI rules, overlays, resolution traps. Use before
+  GH Actions or an OCI publish.
 ---
 
 # cl-repository CI & publish
 
-Policy: [MEMORY.md](../../MEMORY.md) · [memory/ci.md](../../memory/ci.md) · [REQUIREMENTS.md](../../docs/REQUIREMENTS.md).
 Examples / YAML / `.asd` snippets: [reference.md](reference.md).
+Rules for one owner's repositories (who publishes where, pins, self-hosted runners) belong in that owner's workspace, not here.
 
 **Convention over scripts.** The `.asd` is the project file. A directory with
 `qlfile` is a project. Locally and in CI the interface is the CLI:
@@ -39,54 +39,11 @@ New system shape (natives as asdf-native `(:native-library …)` components; `:c
 
 Upstream: [cl-repository examples/06-asd-embedded-config](https://github.com/egao1980/cl-repository/tree/main/examples/06-asd-embedded-config).
 
-## Decision tree
+## Publish
 
-```text
-Need to ship a Lisp system to ghcr.io/egao1980/cl-systems?
-│
-├─ New first-party protocol / backend / parity?
-│     Create egao1980/<name> NOW (`create-first-party-repo.sh`).
-│     Workspace-only trees are not a system — no repo ⇒ never on GHCR.
-│
-├─ Packaging truth = .asd (:version :depends-on :properties :cl-repo …)
-│     auto-package-spec is enough — no custom package-spec
-│
-├─ Who owns the GitHub repo?
-│  ├─ egao1980/<first-party> → publish FROM THAT REPO
-│  │     source-only: publish-source.yml
-│  │     natives: reusable native publish + asdf-native components
-│  └─ third-party / unmodified → cl-stack-systems imports/<name>/qlfile
-│
-└─ Only consume deps in CI?
-   → setup-lisp / setup-client + canned ci / test-system.yml (no copied Lisp)
-```
-
-| Kind | Packaging metadata | Publish runner |
-|------|--------------------|----------------|
-| First-party **source-only** | your `.asd` | **owning repo** `publish-source.yml` |
-| First-party **with natives** | asdf-native `(:native-library …)` in the `.asd` (`:cl-repo` only for custom overlays) | owning repo + reusable native workflow |
-| Unmodified third-party | upstream `.asd` | cl-stack-systems `imports/` + shared publish |
-| Patched third-party (fork) | fork `.asd` | cl-stack-systems pin → `egao1980/<fork>` **or** publish from the fork |
-
-**Do not** publish owned first-party packages via `cl-stack-systems` (GHCR write ACL follows the owner).
-**Fork ↔ import exclusivity:** never import `fukamachi/X` while keeping a workspace fork of `X`.
-
-## Pins (current)
-
-| Piece | Value |
-|-------|--------|
-| Client image | `ghcr.io/egao1980/cl-repository/cl-repository-client` — CI **`CL_REPOSITORY_CLIENT_VERSION: latest`** |
-| Packager image | `ghcr.io/egao1980/cl-repository/cl-repository-packager:latest` (`v0.18.0`) |
-| Registry / namespace | `ghcr.io` / `egao1980/cl-systems` |
-| oras (Actions) | `1.2.3` |
-| SBCL (typical CI) | `2.6.7` via Roswell (`sbcl-bin`) |
-| Reusable workflows | `egao1980/cl-repository/.github/workflows/{test-system,publish-source}.yml@main` |
-| cffi | `ghcr.io/egao1980/cl-systems/cffi:0.24.1` (+ `cffi-grovel:0.24.1`; upstream asd has no `:version`) |
-| log4cl | `ghcr.io/egao1980/cl-systems/log4cl:1.1.4` (sharplispers `fe3da517`; `v1.1.2` package-locks on SBCL 2.6.7) |
-| rove | `ghcr.io/egao1980/cl-systems/rove` (`egao1980/rove`); `:depends-on ("rove")` on `/tests` — no `:ci :sources` |
-| Actions (node24) | `checkout@v5` `setup-oras@v2` `cache@v5` `upload-artifact@v6` `download-artifact@v7` `setup-java@v5` — bump majors, not `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24` |
-
-**Verified (2026-08-25):** `publish-source.yml@main` republished `schema-protocol:0.1.0`.
+- Packaging truth = the `.asd` (`:version`, `:depends-on`, asdf-native `(:native-library …)` components; `:properties (:cl-repo …)` only for custom overlays). `auto-package-spec` is enough — no custom package-spec.
+- Source-only → reusable `publish-source.yml`. Natives → the reusable native workflow + asdf-native components.
+- GHCR package write access follows the GitHub repo that first published the package. Publish a package from the repo that owns it.
 
 **GitHub `uses:` cannot interpolate** (`@${{ inputs.* }}` / `@${{ github.action_ref }}`). Composite actions are hardcoded `@main` (cl-repository#25).
 **`run.lisp` is one `ros -l`.** Do not add `cl-repository-packager/…:` or `cl-oci-client/…:` tokens there (cl-repository#26).
@@ -103,8 +60,6 @@ Need to ship a Lisp system to ghcr.io/egao1980/cl-systems?
 7. **Never pack `.cl-repository`** into a source layer (sse-protocol:0.1.0 was a 10MB broken layer).
 
 Canonical workflow: `uses: egao1980/cl-repository/.github/workflows/test-system.yml@main`. Compose YAML + `:ci` examples → [reference.md](reference.md).
-
-**macOS legs: self-hosted first** (cl-repository#253). egao1980 repos run macOS jobs on the user's Mac (label `cl-fallback`, JIT dispatcher) while its heartbeat is fresh, hosted macOS otherwise; fork PRs always hosted; repo variable `SELF_HOSTED_MACOS=false` = hosted only. `test-system.yml` does it for you. A workflow with its own macOS job adds a `route` job with `egao1980/cl-repository/.github/actions/macos-runner@main` (`mode: ${{ vars.SELF_HOSTED_MACOS }}`) and `runs-on: ${{ fromJSON(needs.route.outputs.map)[matrix.os] || matrix.os }}`. Never put `runs-on: [self-hosted, …]` directly or add a starved-leg fallback. Native darwin builds pin arm64 + `MACOSX_DEPLOYMENT_TARGET` so both runners build the same overlay. Details: lisp-workspace README "macOS".
 
 Phase 1 = `cl-repo sync`. Phase 2 = `cl-repo test` (`asdf:test-system`; a system with no test-op exits 0). Native jobs are `cl-repo grovel` and `cl-repo publish --overlay`.
 
@@ -123,17 +78,9 @@ Extra impls (`test-abcl` / `test-ecl` / `test-ccl` beside `test-system.yml`): [r
 `cl-repo.lock` / `.cl-repository/` are local artifacts — never commit them (`create-first-party-repo.sh` seeds `.gitignore`).
 **Line endings:** the canned workflows set `core.autocrlf=false` / `core.eol=lf` before checkout (cl-repository#178), so a Windows job compiles a FORMAT tilde-newline. `create-first-party-repo.sh` also seeds `.gitattributes` (`*.lisp` / `*.asd` / `*.ros` `eol=lf`) for local Windows clones.
 
-Update [`cl-stack/docs/QUICKSTART.md`](https://github.com/egao1980/cl-stack/blob/main/docs/QUICKSTART.md) pins in the **same** change set that publishes a user-facing feature.
-
-After a green PR: merge then trigger publish — skill **[pr-merge-publish](../pr-merge-publish/SKILL.md)**. No human review wait.
-
 ## Checklist
 
 - [ ] `.asd` honest `:version` / `:depends-on` / asdf-native components if native (`:cl-repo` only for custom overlays)
-- [ ] First-party protocol/backend/parity → `egao1980/<name>` exists (never workspace-only)
-- [ ] First-party source-only → owning-repo `publish-source.yml`
-- [ ] Third-party → cl-stack-systems `imports/`
-- [ ] Natives → reusable native workflow in the **owning** repo
+- [ ] Source-only → `publish-source.yml`; natives → the reusable native workflow
 - [ ] Consumer CI: self-only checkout + canned workflow — **no copied Lisp**
-- [ ] Own macOS jobs → `route` job with the `macos-runner` action (self-hosted first, hosted backup)
-- [ ] Packager **latest**; QUICKSTART updated if user-facing
+- [ ] Packager **latest**

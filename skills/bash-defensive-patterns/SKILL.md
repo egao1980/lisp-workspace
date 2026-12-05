@@ -8,7 +8,7 @@ source: agent-skills-hub/agent-skills-hub (MIT)
 
 # Bash Defensive Patterns
 
-Especially for `features/src/*/install.sh`. Real bugs: [LESSONS_LEARNED.md](../../LESSONS_LEARNED.md) (unquoted vars, `"$*"` vs `printf '%q '`, missing PATH in `su -c`).
+Especially for `features/src/*/install.sh`. Real bugs (unquoted vars, `"$*"` vs `printf '%q '`, missing PATH in `su -c`).
 
 1. Confirm target shell, OS, and execution environment.
 2. Strict mode + safe defaults from the start.

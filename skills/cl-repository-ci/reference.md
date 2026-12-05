@@ -41,39 +41,7 @@ See `cl-stack-ssl.asd`, `event-backend-libuv.asd`:
              …)))
 ```
 
-## New first-party repo
-
-```bash
-./.lisp-workspace/scripts/create-first-party-repo.sh task-protocol
-```
-
-Creates `egao1980/<name>` if missing, pushes `main`, registers ASDF. Required the same day as the tree — workspace-only protocol/backend/parity is forbidden.
-
-Pass `--private` first (`create-first-party-repo.sh --private <name>`) for a private product or library repo. Its GHCR packages are private too, so consumers' CI needs read access to them (package settings → Manage Actions access).
-
-## Publish commands
-
-First-party source-only — tag/release on `egao1980/<repo>`, then:
-
-```bash
-gh workflow run publish-checkout.yml -R egao1980/http-protocol -f version=0.3.0
-# (or omit -f version to use .asd :version)
-```
-
-Thin wrapper around `publish-source.yml@main` — no `scripts/publish-checkout.lisp`.
-
-Third-party — `imports/<name>/qlfile` is only a source locator:
-
-```bash
-cd cl-stack-systems
-./scripts/add-import.sh alexandria/alexandria v1.4
-gh workflow run publish.yml -R egao1980/cl-stack-systems -f import=alexandria
-```
-
-Optional `imports/<name>/system` when ASDF name ≠ directory (e.g. `cl+ssl`).
-Pin a release tag (`v1.4`) when upstream has one, else the full SHA whose asd matches the published `:version`. Do not assume `main` — `cl-idna` / `cl-mime` / `quri` / `rove` default to `master` (`gh api repos/egao1980/<r> -q .default_branch`).
-
-### Native publish
+## Native publish
 
 Reuse `egao1980/cl-repository/.github/workflows/publish-native-package.yml`.
 Honor the `.asd`: asdf-native `(:native-library …)` components and any `:cl-repo` custom overlays. Keep no parallel YAML-only inventory.
@@ -83,8 +51,6 @@ Lisp load path = source publish: `setup-lisp` + `cl-repo:ensure-systems` of pack
 Heap: gzipping CUDA overlays (~1.3GB) exhausts the default heap — pass `sbcl-dynamic-space-mb` (default 8192; 16384 for fat CUDA). SBCL runtime options precede `--noinform` / toplevel options. No `#` comments inside `VAR=val \` continuations (bash runs a no-op with that env) — `export` instead.
 
 `cl-protobufs` still has a repo-local publish script (`generated-source` overlays) but must load packager via `setup-lisp` + `ensure-systems`, not QL.
-
-GHCR ACL exception: **sql-query-postgres / sql-query-sqlite3** were first published from `sql-query` — owning-repo publish is still 403 (2026-08-25); keep `sql-query` `publish_dialects` until Package → Manage Actions grants Write. If a first-party package was first published from the wrong repo, `delete-package.yml` on the linked repo and republish from the owner — do not keep a proxy publish job.
 
 ## Consumer compose
 
@@ -175,16 +141,3 @@ CI:
 - qlot/`qlfile` as the primary CI install for new packages
 - Hand `oras pull` of natives + `LD_LIBRARY_PATH` as the dep install path
 - Sibling path hacks in `CL_SOURCE_REGISTRY` for deps
-
-## Gold vs migrate-away
-
-| Good | Migrate away |
-|------|----------------|
-| `.asd` drives `auto-package-spec` | Hardcoded `package-spec` in `publish-source.lisp` |
-| First-party publish from owning repo | First-party via cl-stack-systems import |
-| cl-stack-systems = third-party imports only | Hand-written `package-spec` / divergent publish scripts |
-| asdf-native components (+ `:cl-repo` custom overlays) in `.asd` | Overlay lists only in workflow YAML / Lisp |
-| cl-stack-http / winhttp — OCI client CI | qlot as the install story for new packages |
-| canned `test-system.yml` / `ci` action | Copied `scripts/ci-install.lisp` per repo |
-
-Tag releases (`v*`) matching the import pin / OCI tag.

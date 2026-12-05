@@ -58,16 +58,14 @@ Entry shape:
 | [add-cl-project](add-cl-project/SKILL.md) | Clone + fork + ASDF wiring |
 | [asdf](asdf/SKILL.md) | New `.asd` shape, ASDF registry |
 | [bash-defensive-patterns](bash-defensive-patterns/SKILL.md) | Production Bash / install.sh |
-| [blog](blog/SKILL.md) | `/blog`: post a note on egao1980/cl-blog (PR, merge when green, Pages deploy) |
 | [cl-mcp-tooling](cl-mcp-tooling/SKILL.md) | `cl-mcp/` MCP server + Inspector |
 | [cl-static-eclector](cl-static-eclector/SKILL.md) | Eclector CST read; no eval |
-| [cl-repository-ci](cl-repository-ci/SKILL.md) | cl-repo CI + cl-stack-systems publish |
+| [cl-repository-ci](cl-repository-ci/SKILL.md) | cl-repo CLI, canned CI, OCI publish |
 | [cl-stack-conditions](cl-stack-conditions/SKILL.md) | CLHS 9 conditions + restarts |
 | [cl-unit-testing](cl-unit-testing/SKILL.md) | Rove default, `deftest-parametrize` |
 | [common-lisp-workspace](common-lisp-workspace/SKILL.md) | Tree conventions (router) |
 | [docker-devcontainers](docker-devcontainers/SKILL.md) | Docker + Dev Containers spec |
 | [egao1980-devcontainers](egao1980-devcontainers/SKILL.md) | `features/` GHCR Roswell / Lem |
-| [pr-merge-publish](pr-merge-publish/SKILL.md) | Merge when CI green; then OCI publish |
 | [qlot](qlot/SKILL.md) | qlfile, `qlot exec` (legacy) |
 | [quint-modeling](quint-modeling/SKILL.md) | Quint language + CLI, invariants, ITF, local TLC |
 | [review-skill-improvements](review-skill-improvements/SKILL.md) | `/review-skill-improvements`: apply staged skill fixes |

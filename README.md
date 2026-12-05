@@ -1,14 +1,14 @@
 # Lisp workspace housekeeping
 
-Scripts and docs for this **multi-repo Common Lisp** tree live under **`.lisp-workspace/`** so the visible root stays mostly project checkouts. Prefer private **[egao1980/cl-workspace](https://github.com/egao1980/cl-workspace)** as that root (submodule + `scripts/bootstrap.sh`).
+Scripts and docs for this **multi-repo Common Lisp** tree live under **`.lisp-workspace/`** so the visible root stays mostly project checkouts. It is used as a submodule of a workspace root: a private repository that tracks the owner's own config and runs the link script from its bootstrap.
 
 **Agent config** is tool-neutral and lives here: [AGENTS.md](AGENTS.md) (all agents), [CLAUDE.md](CLAUDE.md) (imports AGENTS.md + Claude Code notes), [skills/](skills/), [rules/](rules/). Claude Code is the primary agent; Cursor works from the same files. At the **workspace root** (parent of `.lisp-workspace/`), bootstrap links them in:
 
 ```bash
-./.lisp-workspace/scripts/link-agent-config.sh   # or ./scripts/bootstrap.sh in cl-workspace
+./.lisp-workspace/scripts/link-agent-config.sh   # or the workspace root's own bootstrap script
 ```
 
-**This directory is its own Git repository.** Work here with `git add` / `git commit` so housekeeping stays separate from sibling checkouts (`cl-repository/`, `grpc/`, …). Default branch is **`main`**. Remote: **[egao1980/lisp-workspace](https://github.com/egao1980/lisp-workspace)** (private).
+**This directory is its own Git repository.** Work here with `git add` / `git commit` so housekeeping stays separate from sibling checkouts (`cl-repository/`, `grpc/`, …). Default branch is **`main`**. Remote: **[egao1980/lisp-workspace](https://github.com/egao1980/lisp-workspace)** (public).
 
 Flat checkout of interdependent projects (e.g. `cl-repository/`, `grpc/`, sibling libs). Prefer **Roswell** (`ros`), **qlot** per repo, and **ASDF** for systems — not global Quicklisp as the only story.
 
@@ -35,42 +35,11 @@ Remove wiring (optional delete tree with `--purge`):
 ./.lisp-workspace/scripts/remove-cl-project.sh [--quicklisp] [--purge] <project-name>
 ```
 
-### Windows: GitHub Actions self-hosted runner
+## What belongs here
 
-Personal accounts are **repo-scoped** — run once per `owner/repo` (separate dir + service). Elevated PowerShell:
+This repository is public and shared. It holds what helps any Common Lisp or cl-stack project: agent instructions, skills, rules, launchers and the plugin.
 
-```powershell
-.\.lisp-workspace\scripts\Install-GhaRunner.ps1 -Repo egao1980/cl-stack
-.\.lisp-workspace\scripts\Install-GhaRunner.ps1 -Repo egao1980/grpc
-```
-
-Requires `gh auth` with repo admin (or pass `-Token`). Installs under `C:\actions-runners\<owner>\<repo-name>\` (one dir + service per `owner/repo`). Re-run replaces an existing registration (`config.cmd --replace`); bump `-RunnerVer` to stage that release then overlay binaries (stamped in `.gha-runner-ver`). Optional `-RunnerName` (≤64 chars). Workflow target: `runs-on: [self-hosted, windows, x64, overlay]`.
-
-### macOS: this Mac runs macOS CI first
-
-macOS jobs of egao1980 repositories run on this Mac first, and on hosted macOS only when it is away (cl-repository#253; before that, hosted `macos-latest` legs were sometimes cancelled without ever getting a runner, #242). A small Linux `route` job (cl-repository [`.github/actions/macos-runner`](https://github.com/egao1980/cl-repository/blob/main/.github/actions/macos-runner/action.yml)) maps `macos-latest` to `[self-hosted, macOS, ARM64, cl-fallback]` when all of these hold, and leaves it alone otherwise:
-
-- the repository is owned by egao1980 (elsewhere the repo variable `SELF_HOSTED_MACOS=true` opts in);
-- `SELF_HOSTED_MACOS` is not `false` (the escape hatch: hosted only);
-- the event runs no fork code: a fork's pull request, any `pull_request_target`, and a fork's `workflow_run` go hosted, so fork code never runs on this Mac;
-- the dispatcher's heartbeat is under 10 minutes old.
-
-cl-repository's `test-system.yml` and `test.yml` and llama-cpp's `test.yml`, `native-check.yml` and `publish-oci.yml` use it. A job queued on the Mac just before it went away (asleep) waits for it and starts when it is back. If that is too slow, re-run with `SELF_HOSTED_MACOS=false`.
-
-A personal account cannot share one runner between repositories, so a daemon does it: [`scripts/gha-jit-dispatcher.sh`](scripts/gha-jit-dispatcher.sh) (launchd agent `dev.egao1980.gha-jit-dispatcher`). Every 30 seconds it looks for queued `cl-fallback` jobs in the repos pushed in the last 6 hours. Every 2 minutes it also checks every repo whose workflows can route there (found by code search, refreshed hourly), so scheduled and dispatched runs of quiet repos are found too. For each job it creates a just-in-time runner for that repo, which runs one job and exits. The requests carry ETags, so a 304 costs no rate limit.
-
-- **Heartbeat:** every minute, after a pass that could read GitHub, it rewrites `heartbeat.json` in the public gist [egao1980/ef9f21f0…](https://gist.github.com/egao1980/ef9f21f0876e01546273d816012d48b7) (`{"time", "slots", "busy", "queued"}`). On stop (SIGTERM) it writes `"time": 0`, so routing switches to hosted at once. Route jobs read the raw file without a token.
-- **Capacity:** 2 runners at once (`MAX_RUNNERS`; M4, 10 cores, 16 GB: two 4 GB SBCL images or two llama.cpp builds). Each slot, `~/actions-runners/jit/slots/N`, has its own runner copy and its own `HOME`, apart from your own `~/.roswell`. The work folder is deleted before and after each job, and `HOME` is emptied before each job, so a job starts as clean as on a hosted runner (#206): the cl-repository store, fasls, `~/.roswell` and `.gitconfig` go, and `actions/cache` restores what the job asks for. Only content-addressed download caches stay (`HOME_KEEP`: Homebrew, uv, npm). The Lisp itself is Homebrew's SBCL, outside `HOME`.
-- **Toolchain:** `install` checks the Xcode Command Line Tools, `gh`, `jq`, `git`, `cmake` and `ninja`, and installs the missing brew tools. Native builds pin arm64 and `MACOSX_DEPLOYMENT_TARGET` (llama-cpp: 26.0, what hosted `macos-latest` builds) and check each dylib, so the Mac and hosted runners publish the same overlay.
-
-```bash
-./.lisp-workspace/scripts/gha-jit-dispatcher.sh install    # toolchain, runner, slots, agent
-./.lisp-workspace/scripts/gha-jit-dispatcher.sh check      # slots, heartbeat, queued cl-fallback jobs
-./.lisp-workspace/scripts/gha-jit-dispatcher.sh uninstall
-launchctl kickstart -k gui/$(id -u)/dev.egao1980.gha-jit-dispatcher   # restart; running jobs keep going
-```
-
-Log: `~/actions-runners/jit/dispatcher.log`; a slot's runner log: `~/actions-runners/jit/slots/N/runner.log`. For a permanent runner on one repo instead, use [`scripts/install-gha-runner-macos.sh`](scripts/install-gha-runner-macos.sh).
+What applies to one owner only stays out: branch and PR policy, CI runners, pins, memory notes, lessons, private project names. Keep those in your workspace root. The link script picks up a root's own `skills/` and `rules/` next to the shared ones (see [Agent integration](#agent-integration)).
 
 ## Docs (this folder)
 
@@ -78,14 +47,10 @@ Log: `~/actions-runners/jit/dispatcher.log`; a slot's runner log: `~/actions-run
 |------|------|
 | [AGENTS.md](AGENTS.md) | Expectations for AI/human contributors (all agents) |
 | [CLAUDE.md](CLAUDE.md) | Claude Code entry point: `@AGENTS.md` + Claude notes |
-| [MEMORY.md](MEMORY.md) | Durable prefs + index |
-| [memory/](memory/) | On-demand stack notes (http, agent-wire, data, runtime, CI pins) |
 | [skills/](skills/) | Project skills ([Agent Skills](https://agentskills.io/) `SKILL.md` per folder) |
 | [rules/](rules/) | Path-scoped rules (`paths:` for Claude Code, `globs:` for Cursor) |
 | [skills/README.md](skills/README.md) | Skill index + **staging mechanism** for iterative improvement |
-| [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) | Workspace requirements and Git policy |
 | [docs/cl-mcp.md](docs/cl-mcp.md) | cl-ai-project/cl-mcp bootstrap and MCP notes |
-| [LESSONS_LEARNED.md](LESSONS_LEARNED.md) | Issues and fixes in practice |
 
 ## Claude Code plugin
 
@@ -215,15 +180,17 @@ cl-stack-code.sh --model openai -p "…"
 
 ## Agent integration
 
-One source, generated adapters. [`scripts/link-agent-config.sh`](scripts/link-agent-config.sh) writes symlinks at the workspace root (all gitignored there):
+Shared source here, generated adapters at the workspace root. [`scripts/link-agent-config.sh`](scripts/link-agent-config.sh) writes symlinks there (all gitignored there):
 
-| Source (here) | Claude Code | Cursor |
+| Source | Claude Code | Cursor |
 |---|---|---|
-| `AGENTS.md` | via `CLAUDE.md` → `@AGENTS.md` | root `AGENTS.md` symlink |
-| `skills/<name>/` | `.claude/skills/<name>` (per skill) | `.cursor/skills` → `skills/` |
-| `rules/<name>.md` | `.claude/rules/<name>.md` | `.cursor/rules/<name>.mdc` |
+| `AGENTS.md` (here) | via `CLAUDE.md` → `@AGENTS.md` | root `AGENTS.md` symlink, unless the root tracks its own |
+| `skills/<name>/` (here, and the root's own `skills/`) | `.claude/skills/<name>` (per skill) | `.cursor/skills/<name>` (per skill) |
+| `rules/<name>.md` (here, and the root's own `rules/`) | `.claude/rules/<name>.md` | `.cursor/rules/<name>.mdc` |
 
-Tracked at the workspace root (cl-workspace), not generated: `CLAUDE.md` (`@.lisp-workspace/CLAUDE.md`), `.claude/settings.json` (cloud SessionStart hook), `.cursor/environment.json` + `Dockerfile` (Cursor Cloud).
+**Root overlay.** A workspace root may track its own `AGENTS.md`, `skills/` and `rules/` for what applies only to its owner. The script leaves a real root `AGENTS.md` alone and links the root's skills and rules after the shared ones, so a root entry with the same name wins. A root `AGENTS.md` should point at `.lisp-workspace/AGENTS.md`, and the root `CLAUDE.md` should import both (`@.lisp-workspace/CLAUDE.md`, then `@AGENTS.md`).
+
+Tracked at the workspace root, not generated: `CLAUDE.md`, `.claude/settings.json`, `.cursor/environment.json`.
 
 Re-run the script after adding a skill or rule.
 

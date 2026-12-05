@@ -10,7 +10,7 @@ description: >-
 
 ## New first-party protocol / backend / parity
 
-**Create `egao1980/<name>` the same day.** Workspace-only trees never reach GHCR.
+**Create `<org>/<name>` the same day** (org = `GITHUB_WORKSPACE_ORG`, default `egao1980`). Workspace-only trees never reach GHCR.
 
 ```bash
 ./.lisp-workspace/scripts/create-first-party-repo.sh <name>
@@ -44,4 +44,3 @@ Use **this** script (fork/clone) for patches, **native overlay** ownership, or l
 ## References
 
 - [`.lisp-workspace/README.md`](../README.md)
-- [`.lisp-workspace/docs/REQUIREMENTS.md`](../docs/REQUIREMENTS.md)

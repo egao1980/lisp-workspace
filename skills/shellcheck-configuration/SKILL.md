@@ -7,7 +7,7 @@ description: >-
 # ShellCheck
 
 Workspace: `shellcheck features/src/*/install.sh` before committing feature changes.
-Bugs we hit: SC2086 unquoted vars, SC2046 word splitting. See [LESSONS_LEARNED.md](../../LESSONS_LEARNED.md).
+Bugs we hit: SC2086 unquoted vars, SC2046 word splitting.
 
 ```bash
 brew install shellcheck   # or apt-get install shellcheck

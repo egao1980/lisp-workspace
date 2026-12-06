@@ -424,7 +424,7 @@ Require OBJC-SUPPORT still SIGBUS/SIGSEGV flaky (~30%) — separate issue.
 
 - **Symptom:** `event-backend-libuv` `publish-oci.yml` Windows “Stage grovel” died with `Component "cl-repository-client" not found`. Unix matrix jobs were green.
 - **Cause:** setup-client 0.18.0 exports `CL_REPOSITORY_CLIENT_DIR` as an absolute `D:/…/cl-oci-0.18.0` on Windows. The workflow did `$(pwd)/${CL_REPOSITORY_CLIENT_DIR}` (msys pwd + drive path) and joined entries with `:`. ASDF on Windows splits on `;`; `:` splits `D:` so the client tree is never a registry entry. `stage-grovel.sh` then prepended more `:` paths and inherited the broken value.
-- **Fix:** Windows registry = `cygpath -m` paths joined by `;`. Do not prefix `pwd` onto an already-absolute `CL_REPOSITORY_CLIENT_DIR`. `stage-grovel.sh` rebuilds the Windows registry (`ROOT//;ROOT/.cl-repository//;`) and does not inherit a colon-joined GITHUB_ENV. Same footgun as cl-stack-icu / cl-repository-ci STAGED notes.
+- **Fix:** Windows registry = `cygpath -m` paths joined by `;`. Do not prefix `pwd` onto an already-absolute `CL_REPOSITORY_CLIENT_DIR`. `stage-grovel.sh` rebuilds the Windows registry (`ROOT//;<client tree>//;`) and does not inherit a colon-joined GITHUB_ENV. Same footgun as cl-stack-icu / cl-repository-ci STAGED notes. Client tree: see 2026-12-06 below.
 
 ## 2026-09-13 — workspace-only protocol/backend never reaches GHCR
 
@@ -547,3 +547,9 @@ Require OBJC-SUPPORT still SIGBUS/SIGSEGV flaky (~30%) — separate issue.
 **Seen in:** ws-backend-websocket-driver ≤ 0.4.3. Its `close-connection` closed the socket under the reader, and the reader then trapped into a debug-info malloc and was killed.
 
 **Fix:** never kill or interrupt-unwind a thread a library doesn't fully control. Stop it cooperatively: set a flag, wake it (`shutdown(2)`, an async handle, a condition variable), then join it with a bounded wait and `warn` on timeout. Fixed in ws-backend-websocket-driver 0.4.4. The other sites are listed in egao1980/cl-stack#464.
+
+## 2026-12-06 — grovel staging: client dir is not the client tree (0.27.77+)
+
+- **Symptom:** `event-backend-libuv` 0.2.6 `publish-oci.yml` "Stage grovel" died with `Component "ironclad/digest/sha256" not found, required by cl-oci/digest-algorithms`. Windows used an empty `./.cl-repository`.
+- **Cause:** client 0.27.77 sets `CL_REPOSITORY_CLIENT_DIR` to `<DEST>/cl-oci-0.27.77` alone. A registry built from it has the client but not its bundled deps.
+- **Fix:** put the whole `$CL_REPOSITORY_DEST` tree on the registry: `client="${CL_REPOSITORY_DEST:-${CL_REPOSITORY_CLIENT_DIR:-.cl-repository}}"` (workflow and `stage-grovel.sh`). A grovel load that never loads the client needs no client entry. `cl-repo.ros` already adds both trees. Fixed in event-backend-libuv#38, cl-stack-icu, event-backend-libev.

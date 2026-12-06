@@ -2,6 +2,8 @@
 
 ## Pending
 
+- [2026-12-06] Native grovel staging: a hand-built `CL_SOURCE_REGISTRY` that loads `cl-repository-client` must use the whole `$CL_REPOSITORY_DEST` tree. Client 0.27.77+ sets `CL_REPOSITORY_CLIENT_DIR` to the `cl-oci-<v>` dir alone, so its bundled deps (ironclad) are missing: `Component "ironclad/digest/sha256" not found, required by cl-oci/digest-algorithms`. Pattern: `client="${CL_REPOSITORY_DEST:-${CL_REPOSITORY_CLIENT_DIR:-.cl-repository}}"`. A grovel load that never loads the client needs no client entry at all. Fixed in event-backend-libuv#38, cl-stack-icu, event-backend-libev. → reference.md "Native publish".
+
 ## Applied
 
 - [2026-10-22] Client loads without the checkout (09-06) → SKILL resolution traps. Verified: `run.lisp` `%load-client` uses `CL_REPOSITORY_DEST` only, `setup-lisp` no longer exports `CL_SOURCE_REGISTRY`; `http-backend-dexador` 0.1.5 has chipz in `:ci :with`; `packager-version` defaults `latest`.

@@ -2,10 +2,14 @@
 ;;;; Driven by scripts/lisp-mcp.sh; not meant to be loaded by hand.
 ;;;;
 ;;;; Env:
-;;;;   LISP_MCP_ACTION   serve (default) | build
+;;;;   LISP_MCP_ACTION   install: with the cl-repository client, install lisp-mcp into
+;;;;                     <cache>/systems/ and write LISP_MCP_REGISTRY; lisp-mcp is not loaded
+;;;;                     | serve (default) | build: no client in the image; load lisp-mcp
+;;;;                     with the registry the install step wrote, then serve or dump
 ;;;;   LISP_MCP_SOURCE   oci (default: the published package from ghcr.io/egao1980/cl-systems)
 ;;;;                     | checkout (the workspace's own lisp-mcp and first-party deps)
 ;;;;   LISP_MCP_VERSION  OCI tag for SOURCE=oci (default: newest)
+;;;;   LISP_MCP_REGISTRY file with the source-registry form of the private tree (SOURCE=oci)
 ;;;;   LISP_MCP_OUTPUT   executable path for ACTION=build
 ;;;;   LISP_MCP_CACHE    cache directory; OCI installs go to <cache>/systems/
 ;;;;   LISP_MCP_WORKSPACE  workspace root (for SOURCE=checkout)
@@ -36,37 +40,120 @@
 
 (defparameter *first-party*
   '("lisp-mcp" "lisp-source-protocol" "repl-protocol" "repl-backend-swank" "repl-backend-slynk"
+    "repl-backend-python" "repl-backend-shell" "repl-backend-cdp" "repl-backend-powershell"
     "mcp-protocol" "mcp-backend-stdio" "mcp-backend-streamable-http" "rpc-protocol" "rpc-protocol-json"
     "rpc-backend-stdio" "rpc-backend-http" "process-protocol" "process-backend-uiop"
     "schema-protocol" "schema-protocol-json" "sse-protocol" "http-protocol" "http-server-protocol")
   "Workspace checkouts used by SOURCE=checkout, when present.")
 
+(defparameter *install-roots*
+  '("swank" "slynk"
+    ;; lisp-mcp >= 0.8.0: optional runtimes for repl-spawn (python, shell, node / page, powershell)
+    "repl-backend-python" "repl-backend-shell" "repl-backend-cdp" "repl-backend-powershell"
+    ;; lisp-mcp/http (--transport http), loaded by the server when asked for,
+    ;; and the HTTP server that transport loads when it starts
+    "mcp-backend-streamable-http" "http-server-backend-hunchentoot")
+  "Systems installed next to lisp-mcp in its private tree that the server does
+not load at start: repl-spawn images load swank / slynk with ASDF from this
+tree, and the server looks the others up when a call or an option asks for one.")
+
 (defun load-from-checkouts ()
+  "Load lisp-mcp from the workspace checkouts. Everything else (third-party
+systems, first-party ones with no checkout) comes from the private tree the
+install step filled."
   (asdf:initialize-source-registry
    `(:source-registry
      ,@(loop for name in *first-party*
              for dir = (merge-pathnames (concatenate 'string name "/") *workspace*)
              when (uiop:directory-exists-p dir) collect `(:tree ,(namestring dir)))
-     :inherit-configuration))
+     ,@(if (uiop:file-exists-p (registry-file))
+           (rest (uiop:read-file-form (registry-file)))
+           '(:inherit-configuration))))
   (asdf:load-system "lisp-mcp")
   (asdf:load-system "lisp-mcp/http"))
 
-(defun load-from-oci ()
-  "Install lisp-mcp and its closure into a private tree (never the shared
-cl-repository tree: its other systems' init files are not ours to load), with
-an ASDF registry that cannot see workspace checkouts."
+(defun cache-directory ()
+  (uiop:ensure-directory-pathname (env "LISP_MCP_CACHE" (namestring (uiop:xdg-cache-home "lisp-mcp/")))))
+
+(defun systems-directory ()
+  "The private tree lisp-mcp and its closure are installed into (never the
+shared cl-repository tree: its other systems' init files are not ours to load)."
+  (uiop:ensure-directory-pathname (merge-pathnames "systems/" (cache-directory))))
+
+(defun registry-file ()
+  "Where the install step leaves the source registry for the image that loads lisp-mcp."
+  (pathname (or (env "LISP_MCP_REGISTRY") (error "LISP_MCP_REGISTRY is required"))))
+
+(defun newest-version (versions)
+  "The greatest of the directory names VERSIONS; one that is not a dotted
+number (a commit) sorts last."
+  (flet ((numbers (version)
+           (let ((parts (uiop:split-string version :separator ".")))
+             (and (every (lambda (part) (and (plusp (length part)) (every #'digit-char-p part))) parts)
+                  (mapcar #'parse-integer parts)))))
+    (first (sort (copy-list versions)
+                 (lambda (a b)
+                   (let ((na (numbers a)) (nb (numbers b)))
+                     (cond ((and na nb) (loop for x in na for y in nb
+                                              do (cond ((> x y) (return t)) ((< x y) (return nil)))
+                                              finally (return (> (length na) (length nb)))))
+                           (na t)
+                           (nb nil)
+                           (t (string> a b)))))))))
+
+(defun outside-tree (systems roots)
+  "Packages in the dependency closure of ROOTS that ASDF finds outside SYSTEMS,
+the private tree, and that have no directory in it. The client counts a system
+its own image finds (cl-stack-ssl, event-backend-libuv in the client's tree) as
+installed and leaves it out; the server's image has no such tree."
+  (let ((outside '()))
+    (dolist (name (dependency-closure roots) (nreverse outside))
+      (let ((package (asdf:primary-system-name name))
+            (source (asdf:system-source-directory name)))
+        (unless (or (member package '("asdf" "uiop") :test #'equal)
+                    (null source)
+                    (uiop:subpathp source systems)
+                    (uiop:directory-exists-p (merge-pathnames (format nil "~A/" package) systems)))
+          (pushnew package outside :test #'equal))))))
+
+(defun installed-registry (systems version resolved)
+  "The source-registry form for SYSTEMS, the private tree. The tree holds a
+directory per system and version, and ASDF takes the first .asd it meets: so a
+system with several versions gets a preference entry, the one RESOLVED (alist
+name → version from this install) names, else the newest. lisp-mcp is VERSION."
+  (flet ((leaf (dir) (car (last (pathname-directory dir)))))
+    `(:source-registry
+      ,@(loop for system-dir in (uiop:subdirectories systems)
+              for name = (leaf system-dir)
+              for versions = (mapcar #'leaf (uiop:subdirectories system-dir))
+              for wanted = (or (and (equal name "lisp-mcp") version)
+                               (cdr (assoc name resolved :test #'string-equal)))
+              when (rest versions)
+                collect `(:tree ,(namestring
+                                  (merge-pathnames
+                                   (format nil "~A/" (if (member wanted versions :test #'equal)
+                                                         wanted
+                                                         (newest-version versions)))
+                                   system-dir))))
+      (:tree ,(namestring systems))
+      :ignore-inherited-configuration)))
+
+(defun install-from-oci ()
+  "Step 1, in an image with the cl-repository client: install lisp-mcp and its
+closure into the private tree and write the source registry for it. lisp-mcp is
+not loaded here. The client brings its own HTTP and TLS stacks with natives
+from its versioned tree; an image saved from this one would carry them (and
+they are gone after a client upgrade), so the server is loaded in another
+process (step 2, LOAD-FROM-REGISTRY)."
   (let ((client (uiop:ensure-directory-pathname
                  (env "CL_REPOSITORY_DEST"
                       (namestring (merge-pathnames ".cl-repository-client/" (user-homedir-pathname))))))
-        (systems (uiop:ensure-directory-pathname
-                  (merge-pathnames "systems/" (uiop:ensure-directory-pathname
-                                               (env "LISP_MCP_CACHE" (namestring (uiop:xdg-cache-home "lisp-mcp/")))))))
-        (version (env "LISP_MCP_VERSION")))
+        (systems (systems-directory))
+        (version (env "LISP_MCP_VERSION"))
+        (file (registry-file)))
     (ensure-directories-exist systems)
     ;; The client is the one installed from OCI (setup-client.sh, the same tree
-    ;; the cl-repo CLI runs), never a workspace checkout: it ships its own TLS
-    ;; (cl-stack-ssl) and HTTP stacks. Then what is loaded is frozen and
-    ;; lisp-mcp resolves only from the private tree.
+    ;; the cl-repo CLI runs), never a workspace checkout.
     (unless (uiop:directory-exists-p client)
       (error "no cl-repository client at ~A: install it with cl-repository's setup-client.sh (bootstrap.sh does)"
              client))
@@ -75,38 +162,103 @@ an ASDF registry that cannot see workspace checkouts."
     (asdf:load-system "cl-repository-client")
     (format *error-output* "~&lisp-mcp: registry HTTP via ~(~A~)~%"
             (progn (uiop:symbol-call :cl-oci-client/http :ensure-http-backend)
-                   (uiop:symbol-call :cl-oci-client/http :http-backend-kind)))
-    (let ((loaded-dirs
-            (remove-duplicates
-             (loop for name in (asdf:registered-systems)
-                   for sys = (asdf:find-system name nil)
-                   for file = (and sys (asdf:component-loaded-p name) (asdf:system-source-file sys))
-                   when file
-                     do (asdf:register-immutable-system name)
-                     and collect (namestring (uiop:pathname-directory-pathname file)))
-             :test #'string=)))
-      (asdf:clear-source-registry)
-      (asdf:initialize-source-registry
-       `(:source-registry
-         ,@(mapcar (lambda (d) `(:directory ,d)) loaded-dirs)
-         (:tree ,(namestring systems))
-         :ignore-inherited-configuration)))
+              (uiop:symbol-call :cl-oci-client/http :http-backend-kind)))
     (setf (symbol-value (find-symbol "*SYSTEMS-ROOT*" "CL-REPOSITORY-CLIENT/INSTALLER")) systems)
     (uiop:symbol-call :cl-repo :add-registry "https://ghcr.io" :namespace "egao1980/cl-systems" :priority :prepend)
-    ;; swank / slynk are install roots only: repl-spawn images load them with ASDF
-    ;; from this tree (the server never loads them).
-    (uiop:symbol-call :cl-repo :load-system "lisp-mcp" :version version :default-source :oci
-                                             :with (list "swank" "slynk"))
-    (unless (asdf:component-loaded-p "lisp-mcp")
+    ;; The client skips what its own image has loaded (usocket, cffi, ...): the
+    ;; server's image has none of that, so everything goes into the private tree.
+    (progv (list (find-symbol "*PROTECT-LOADED-SYSTEMS*" "CL-REPOSITORY-CLIENT/PROTECTED-SYSTEMS")) (list nil)
+      (uiop:symbol-call :cl-repo :ensure-systems "lisp-mcp" :version version :default-source :oci
+                        :with *install-roots*))
+    (loop repeat 5
+          for outside = (progn
+                          ;; the private tree first, so that only what it lacks is found in the client's
+                          (asdf:initialize-source-registry
+                           `(:source-registry ,@(butlast (rest (installed-registry systems version nil)))
+                                              (:tree ,(namestring client))
+                             :ignore-inherited-configuration))
+                          (outside-tree systems (list* "lisp-mcp" "lisp-mcp/http" *install-roots*)))
+          while outside
+          do (format *error-output* "~&lisp-mcp: also installing ~{~A~^, ~} (the client has its own copy)~%" outside)
+             (uiop:symbol-call :cl-repo :ensure-systems outside :default-source :oci :force t)
+          finally (when outside
+                    (error "could not install ~{~A~^, ~} into ~A" outside systems)))
+    (unless (uiop:directory-exists-p
+             (merge-pathnames (format nil "lisp-mcp/~@[~A/~]" version) systems))
       (error "lisp-mcp ~@[~A ~]could not be installed from ghcr.io/egao1980/cl-systems" version))
-    (let ((source (asdf:system-source-directory "lisp-mcp")))
-      (unless (search (namestring systems) (namestring source))
-        (error "lisp-mcp was loaded from ~A, not from the OCI install" source)))))
+    (let* ((locked (find-symbol "*LOCKED-VERSIONS*" "CL-REPOSITORY-CLIENT/ASDF-INTEGRATION"))
+           (form (installed-registry systems version (and locked (boundp locked) (symbol-value locked))))
+           (temporary (format nil "~A.tmp.~D" (namestring file) (random 1000000 (make-random-state t)))))
+      (ensure-directories-exist file)
+      (with-open-file (out temporary :direction :output :if-exists :supersede)
+        (with-standard-io-syntax
+            (let ((*print-readably* nil))
+              (prin1 form out)
+              (terpri out))))
+      (rename-file temporary file)
+      (format *error-output* "~&lisp-mcp: registry written to ~A~%" (namestring file)))))
 
-(let ((*standard-output* *error-output*))
-  (if (string-equal (env "LISP_MCP_SOURCE" "oci") "checkout")
-      (load-from-checkouts)
-      (load-from-oci)))
+(defun load-from-registry ()
+  "Step 2, in a fresh image without the client: load lisp-mcp from the private
+tree with plain ASDF. What the server loads later (a repl backend, the HTTP
+transport, their natives) then loads fresh from the same tree. → the registry form."
+  (let ((form (uiop:read-file-form (registry-file)))
+        (systems (systems-directory))
+        (version (env "LISP_MCP_VERSION")))
+    (asdf:initialize-source-registry form)
+    (asdf:load-system "lisp-mcp")
+    (let ((source (asdf:system-source-directory "lisp-mcp")))
+      (unless (uiop:subpathp source systems)
+        (error "lisp-mcp was loaded from ~A, not from the OCI install" source)))
+    (when (and version (not (equal version (asdf:component-version (asdf:find-system "lisp-mcp")))))
+      (error "lisp-mcp ~A was loaded, not ~A" (asdf:component-version (asdf:find-system "lisp-mcp")) version))
+    form))
+
+(defun dependency-closure (roots)
+  "(values systems contribs): the names in the dependency closure of the
+systems ROOTS that ASDF finds, and the SBCL contribs (sb-cltl2, sb-posix, ...)
+among them. Nothing is loaded: the .asd files are read."
+  (let ((seen (make-hash-table :test 'equal))
+        (systems '())
+        (contribs '()))
+    (labels ((visit (dependency)
+               (cond ((consp dependency)
+                      (case (first dependency)
+                        (:version (visit (second dependency)))
+                        (:feature (when (uiop:featurep (second dependency)) (visit (third dependency))))
+                        (:require (pushnew (string-downcase (string (second dependency))) contribs
+                                           :test #'equal))))
+                     (t (let ((name (string-downcase (string dependency))))
+                          (unless (gethash name seen)
+                            (setf (gethash name seen) t)
+                            (if (and (> (length name) 3) (string= "sb-" name :end2 3))
+                                (pushnew name contribs :test #'equal)
+                                (let ((system (asdf:find-system name nil)))
+                                  (when system
+                                    (push name systems)
+                                    (mapc #'visit (asdf:system-defsystem-depends-on system))
+                                    (mapc #'visit (asdf:system-depends-on system)))))))))))
+      (mapc #'visit roots))
+    (values (nreverse systems) (sort contribs #'string<))))
+
+(defun preload-contribs ()
+  "Load the SBCL contribs that the systems the server may load later need. A
+saved executable has no SBCL_HOME: `(require :sb-cltl2)` would fail in it."
+  (dolist (name (nth-value 1 (dependency-closure (list* "lisp-mcp/http" *install-roots*))))
+    (format *error-output* "~&lisp-mcp: the image takes the SBCL contrib ~A~%" name)
+    (require (string-upcase name))))
+
+(defparameter *registry*
+  (let ((*standard-output* *error-output*)
+        (action (env "LISP_MCP_ACTION" "serve")))
+    (cond ((string-equal action "install")
+           (install-from-oci)
+           (uiop:quit 0))
+          ((string-equal (env "LISP_MCP_SOURCE" "oci") "checkout")
+           (load-from-checkouts)
+           asdf/source-registry:*source-registry-parameter*)
+          (t (load-from-registry))))
+  "The source registry lisp-mcp was loaded with.")
 
 (defun server-args ()
   (let ((raw (env "LISP_MCP_ARGS")))
@@ -115,23 +267,22 @@ an ASDF registry that cannot see workspace checkouts."
 (if (string-equal (env "LISP_MCP_ACTION" "serve") "build")
     (let ((output (or (env "LISP_MCP_OUTPUT") (error "LISP_MCP_OUTPUT is required to build")))
           ;; DUMP-IMAGE clears ASDF's configuration and the restored image
-          ;; re-initializes the *default* registry: put this one back, or
-          ;; repl-spawn cannot find swank / slynk in the private tree.
-          (registry asdf/source-registry:*source-registry-parameter*))
+          ;; re-initializes the *default* registry: put this one back, or the
+          ;; server cannot find swank / slynk and the optional backends in the
+          ;; private tree.
+          (registry *registry*))
       (ensure-directories-exist output)
-      ;; The client's natives (cl-stack-ssl's libcrypto, libuv) live in its
-      ;; versioned tree: a saved image reopens them at startup and dies once a
-      ;; client upgrade removes that tree. The server never uses them.
+      (let ((*standard-output* *error-output*))
+        (preload-contribs))
+      ;; This image has only lisp-mcp, loaded from the private tree. A native
+      ;; library it holds is reopened by path when the executable starts, so
+      ;; say which: one outside the private tree and the OS is a build error
+      ;; waiting for a client upgrade.
       (when (find-package "CFFI")
         (dolist (lib (uiop:symbol-call :cffi :list-foreign-libraries :loaded-only t))
-          (format *error-output* "~&lisp-mcp: not saving foreign library ~A~%"
-                  (uiop:symbol-call :cffi :foreign-library-name lib))
-          (uiop:symbol-call :cffi :close-foreign-library lib)))
-      (let ((auto (and (find-package "CL-STACK-SSL")
-                       (find-symbol "*AUTO-SYSTEM-CERT-STORE*" "CL-STACK-SSL"))))
-        ;; cl-stack-ssl's start-up hook (3.5.9.4) installs the OS trust store through
-        ;; that closed libcrypto and kills the image: the server never uses TLS.
-        (when auto (setf (symbol-value auto) nil)))
+          (format *error-output* "~&lisp-mcp: the image keeps foreign library ~A (~A)~%"
+                  (uiop:symbol-call :cffi :foreign-library-name lib)
+                  (uiop:symbol-call :cffi :foreign-library-pathname lib))))
       (format *error-output* "~&lisp-mcp: writing ~A~%" output)
       (setf uiop:*image-entry-point*
             (lambda ()

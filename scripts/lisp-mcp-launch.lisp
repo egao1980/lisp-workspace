@@ -128,6 +128,11 @@ an ASDF registry that cannot see workspace checkouts."
           ;; repl-spawn cannot find swank / slynk in the private tree.
           (registry asdf/source-registry:*source-registry-parameter*))
       (ensure-directories-exist output)
+      ;; The client's HTTP layer (http-backend-async >= 0.3.2) keeps a shared
+      ;; I/O thread after the downloads: SBCL cannot save with it running.
+      (let ((shutdown (and (find-package "HTTP-BACKEND-ASYNC")
+                           (find-symbol "SHUTDOWN-IO-GROUPS" "HTTP-BACKEND-ASYNC"))))
+        (when (and shutdown (fboundp shutdown)) (funcall shutdown)))
       ;; The client's natives (cl-stack-ssl's libcrypto, libuv) live in its
       ;; versioned tree: a saved image reopens them at startup and dies once a
       ;; client upgrade removes that tree. The server never uses them.

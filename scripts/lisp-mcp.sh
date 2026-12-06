@@ -11,6 +11,11 @@
 # The first start builds the executable (lisp-mcp and deps from ghcr.io over the
 # cl-stack async HTTP backend) into ~/.cache/lisp-mcp/; bootstrap.sh does it ahead
 # of time so the MCP client does not wait. Bump LISP_MCP_VERSION to upgrade.
+# A build is two Lisp processes: one with the cl-repository client installs
+# lisp-mcp and the optional backends into ~/.cache/lisp-mcp/systems/, the other
+# (no client in it) loads lisp-mcp from there and is saved. So what the server
+# loads later (a repl backend, the HTTP transport, native libraries) loads
+# fresh from that tree, whatever client is installed.
 # Several servers (lisp-code, lisp-image) may start at once: one builds under a
 # lock into a temporary file and renames it; the others wait for it.
 # A sidecar stamp ($BIN.stamp) records the Lisp, OS release, arch and cl-repo
@@ -26,6 +31,7 @@ VERSION="${LISP_MCP_VERSION:-0.8.0}"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/lisp-mcp"
 BIN="${LISP_MCP_BIN:-$CACHE/lisp-mcp-$VERSION}"
 STAMP="$BIN.stamp"
+REGISTRY="$CACHE/registry-$VERSION.sexp"   # the private tree's ASDF source registry, written by the install step
 SOURCE="${LISP_MCP_SOURCE:-oci}"
 ROOT="${LISP_MCP_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
 PROBE_TIMEOUT="${LISP_MCP_PROBE_TIMEOUT:-20}"
@@ -74,19 +80,38 @@ probe() {  # does $BIN start? `--version`, stdin closed; its stderr goes to $PRO
   with_timeout "$PROBE_TIMEOUT" "$BIN" --version </dev/null >/dev/null 2>"$PROBE_LOG"
 }
 
+lisp() {  # lisp ACTION: one Lisp process running lisp-mcp-launch.lisp
+  LISP_MCP_ACTION="$1" LISP_MCP_SOURCE="$SOURCE" LISP_MCP_VERSION="$VERSION" LISP_MCP_REGISTRY="$REGISTRY" \
+    LISP_MCP_OUTPUT="${OUTPUT:-$BIN}" LISP_MCP_WORKSPACE="$WORKSPACE" LISP_MCP_ARGS="${JOINED:-}" LISP_MCP_CACHE="$CACHE" \
+    ros +Q run -- --dynamic-space-size 4096 --non-interactive --load "$HERE/lisp-mcp-launch.lisp"
+}
+
 launch() {  # launch ACTION [args...]; ACTION build writes $OUTPUT (default $BIN)
   local action="$1"; shift
-  local joined="" a
-  for a in "$@"; do joined+="${joined:+$'\x1f'}$a"; done
-  LISP_MCP_ACTION="$action" LISP_MCP_SOURCE="$SOURCE" LISP_MCP_VERSION="$VERSION" \
-    LISP_MCP_OUTPUT="${OUTPUT:-$BIN}" LISP_MCP_WORKSPACE="$WORKSPACE" LISP_MCP_ARGS="$joined" LISP_MCP_CACHE="$CACHE" \
+  local a
+  JOINED=""
+  for a in "$@"; do JOINED+="${JOINED:+$'\x1f'}$a"; done
+  # Step 1, with the cl-repository client: install into the private tree and
+  # write $REGISTRY. Step 2 below is another process without the client, so
+  # the server (and a saved executable) never holds the client's code or its
+  # native libraries. stdout may be the MCP channel: step 1 talks on stderr.
+  # SOURCE=checkout installs too: the checkouts' dependencies load from the tree.
+  lisp install </dev/null 1>&2 || return $?
+  exec_lisp "$action"
+}
+
+exec_lisp() {  # the last process: it serves on this shell's stdin / stdout, or writes the executable
+  LISP_MCP_ACTION="$1" LISP_MCP_SOURCE="$SOURCE" LISP_MCP_VERSION="$VERSION" LISP_MCP_REGISTRY="$REGISTRY" \
+    LISP_MCP_OUTPUT="${OUTPUT:-$BIN}" LISP_MCP_WORKSPACE="$WORKSPACE" LISP_MCP_ARGS="${JOINED:-}" LISP_MCP_CACHE="$CACHE" \
     exec ros +Q run -- --dynamic-space-size 4096 --non-interactive --load "$HERE/lisp-mcp-launch.lisp"
 }
 
 build() {  # build $BIN once: under a lock, into a temporary file, then renamed
   local lock="$BIN.lock" tmp="$BIN.tmp.$$"
-  mkdir -p "$(dirname "$BIN")"
+  mkdir -p "$(dirname "$BIN")" 2>/dev/null || { echo "lisp-mcp: cannot create $(dirname "$BIN")" >&2; return 1; }
   until mkdir "$lock" 2>/dev/null; do
+    # no lock there: the directory is not writable, waiting would never end
+    [[ -d "$lock" ]] || { echo "lisp-mcp: cannot write to $(dirname "$BIN")" >&2; return 1; }
     # a stale lock (a build killed mid-way) is older than half an hour
     if [[ -n "$(find "$lock" -maxdepth 0 -mmin +30 2>/dev/null)" ]]; then rmdir "$lock" 2>/dev/null || true; continue; fi
     echo "lisp-mcp: waiting for another build of $BIN" >&2

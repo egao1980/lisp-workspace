@@ -36,10 +36,19 @@
 
 (defparameter *first-party*
   '("lisp-mcp" "lisp-source-protocol" "repl-protocol" "repl-backend-swank" "repl-backend-slynk"
+    "repl-backend-python" "repl-backend-shell" "repl-backend-cdp" "repl-backend-powershell"
     "mcp-protocol" "mcp-backend-stdio" "mcp-backend-streamable-http" "rpc-protocol" "rpc-protocol-json"
     "rpc-backend-stdio" "rpc-backend-http" "process-protocol" "process-backend-uiop"
     "schema-protocol" "schema-protocol-json" "sse-protocol" "http-protocol" "http-server-protocol")
   "Workspace checkouts used by SOURCE=checkout, when present.")
+
+(defparameter *install-roots*
+  '("swank" "slynk"
+    ;; lisp-mcp >= 0.8.0: optional runtimes for repl-spawn (python, shell, node / page, powershell)
+    "repl-backend-python" "repl-backend-shell" "repl-backend-cdp" "repl-backend-powershell")
+  "Systems installed next to lisp-mcp in its private tree that the server does
+not load at start: repl-spawn images load swank / slynk with ASDF from this
+tree, and the server looks the other backends up when a call asks for one.")
 
 (defun load-from-checkouts ()
   (asdf:initialize-source-registry
@@ -96,7 +105,7 @@ an ASDF registry that cannot see workspace checkouts."
     ;; swank / slynk are install roots only: repl-spawn images load them with ASDF
     ;; from this tree (the server never loads them).
     (uiop:symbol-call :cl-repo :load-system "lisp-mcp" :version version :default-source :oci
-                                             :with (list "swank" "slynk"))
+                                             :with *install-roots*)
     (unless (asdf:component-loaded-p "lisp-mcp")
       (error "lisp-mcp ~@[~A ~]could not be installed from ghcr.io/egao1980/cl-systems" version))
     (let ((source (asdf:system-source-directory "lisp-mcp")))

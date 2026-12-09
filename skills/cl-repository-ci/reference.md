@@ -17,7 +17,7 @@ Read [SKILL.md](SKILL.md) first.
 (defsystem "cl-stack-http"
   :version "0.1.7"
   :description "…"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("http-protocol" "cl-stack-pathlib" …)
   ;; no :cl-repo — source-only, honest depends-on, no overlays

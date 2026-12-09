@@ -67,6 +67,9 @@ Entry shape:
 | [common-lisp-workspace](common-lisp-workspace/SKILL.md) | Tree conventions (router) |
 | [docker-devcontainers](docker-devcontainers/SKILL.md) | Docker + Dev Containers spec |
 | [egao1980-devcontainers](egao1980-devcontainers/SKILL.md) | `features/` GHCR Roswell / Lem |
+| [lisp-live-repair](lisp-live-repair/SKILL.md) | Preserve a failure, edit its source, rerun the case and verify from a fresh image |
+| [lisp-mcp-tooling](lisp-mcp-tooling/SKILL.md) | First-party source, edit and live-image MCP tools |
+| [lisp-presentations](lisp-presentations/SKILL.md) | Reuse displayed objects as typed command arguments in tools and the harness |
 | [pr-merge-publish](pr-merge-publish/SKILL.md) | Merge when CI green; then OCI publish |
 | [qlot](qlot/SKILL.md) | qlfile, `qlot exec` (legacy) |
 | [quint-modeling](quint-modeling/SKILL.md) | Quint language + CLI, invariants, ITF, local TLC |

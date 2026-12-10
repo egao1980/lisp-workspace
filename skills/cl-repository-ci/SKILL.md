@@ -61,7 +61,7 @@ Upstream: [cl-repository examples/06-asd-embedded-config](https://github.com/ega
 
 Canonical workflow: `uses: egao1980/cl-repository/.github/workflows/test-system.yml@main`. Compose YAML + `:ci` examples → [reference.md](reference.md).
 
-Phase 1 = `cl-repo sync`. Phase 2 = `cl-repo test` (`asdf:test-system`; a system with no test-op exits 0). Native jobs are `cl-repo grovel` and `cl-repo publish --overlay`.
+Phase 1 = `cl-repo sync`. Phase 2 = `cl-repo test` (`asdf:test-system`; a system with no test-op exits 0). It fails only when the test-op signals, so the `.asd` must check `rove:run`'s result (**cl-unit-testing**). Native jobs are `cl-repo grovel` and `cl-repo publish --overlay`.
 
 `setup-lisp`: Ubuntu runs in the `ci-base` **job container** (ros/SBCL/client baked in; `shell: bash` — container default is `sh`). Not a Docker *action* — its SBCL does not survive into later steps. Job containers are Linux-only: macOS/Windows install and `actions/cache` Roswell + the client tree keyed on the **resolved semver** (never `:latest`). Custom jobs use `setup-lisp`, not `setup-client` + `setup-roswell`.
 

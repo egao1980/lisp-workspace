@@ -32,8 +32,12 @@ Related: skill **[rove](../rove/SKILL.md)** (short alias) · design [cl-stack/do
   :depends-on ("my-lib" "rove")
   :pathname "tests"
   :components ((:file "main"))
-  :perform (test-op (o c) (symbol-call :rove :run c)))
+  :perform (test-op (o c)
+             (unless (symbol-call :rove :run c)
+               (error "tests failed for ~A" (component-name c)))))
 ```
+
+Check the result: `rove:run` returns NIL on failure and does not signal, so a bare `(symbol-call :rove :run c)` lets `asdf:test-system`, `cl-repo test` and CI pass with failing tests.
 
 Run: `(asdf:test-system :my-lib)` or `qlot exec ros -e '(asdf:test-system :my-lib)'`.
 

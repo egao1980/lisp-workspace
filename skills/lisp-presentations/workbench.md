@@ -20,7 +20,7 @@ Carry the reference from the tool result into a transcript item. Start with one 
 
 Reuse the in-process image tool source and the harness's normal tool invocation and permission path. Use capability and debugger facts with `logic-protocol` for UI availability, and the existing `policy-protocol` decision at execution, including observe mode. A prefilled command supplies arguments. Selecting or replaying a transcript item alone performs no operation. Save the bounded label and provenance in session history. On resume, enable the action only if the producing instance can still resolve the reference.
 
-This fits the existing H4 image workbench and source/image drift work. Relevant entry points are [image integration](https://github.com/egao1980/cl-stack-code/blob/main/src/lisp-image.lisp), [transcripts](https://github.com/egao1980/cl-stack-code/blob/main/src/transcript.lisp), and the [H4 roadmap](https://github.com/egao1980/cl-workspace/blob/main/docs/HARNESS-PLAN.md).
+This fits the existing image workbench and source/image drift work. Relevant entry points are [image integration](https://github.com/egao1980/cl-stack-code/blob/main/src/lisp-image.lisp) and [transcripts](https://github.com/egao1980/cl-stack-code/blob/main/src/transcript.lisp).
 
 ## Acceptance
 

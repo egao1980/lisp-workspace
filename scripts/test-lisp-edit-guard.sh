@@ -39,8 +39,9 @@ check "LISP_EDIT_GUARD=on"           deny  Edit      "$tmp/a.lisp"         "$tmp
 
 # Deny message names the right tool.
 msg=$(json Write "$with/new.lisp" | env -u CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR="$with" bash "$guard")
-if printf '%s' "$msg" | grep -q 'edit-new-file' && printf '%s' "$msg" | jq -e '.hookSpecificOutput.hookEventName == "PreToolUse"' >/dev/null
-then pass=$((pass+1)); echo "ok   deny JSON shape + edit-new-file hint"
+if printf '%s' "$msg" | grep -q 'mcp__lisp-code__edit with op new-file' && ! printf '%s' "$msg" | grep -q 'edit-' \
+   && printf '%s' "$msg" | jq -e '.hookSpecificOutput.hookEventName == "PreToolUse"' >/dev/null
+then pass=$((pass+1)); echo "ok   deny JSON shape + edit op new-file hint"
 else fail=$((fail+1)); echo "FAIL deny JSON shape"; fi
 
 # Malformed input and missing jq fail open.

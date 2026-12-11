@@ -23,7 +23,8 @@ expect_hint() {
   local lines
   lines=$(printf '%s\n' "$2" | grep -c .)
   if [ "$lines" -eq 1 ] \
-     && printf '%s' "$2" | grep -q 'select:mcp__lisp-code__source-outline,mcp__lisp-code__source-read,mcp__lisp-code__source-check,mcp__lisp-code__edit-replace,mcp__lisp-code__edit-insert,mcp__lisp-code__edit-delete,mcp__lisp-code__edit-structure,mcp__lisp-code__edit-new-file ' \
+     && printf '%s' "$2" | grep -q 'select:mcp__lisp-code__source-outline,mcp__lisp-code__source-read,mcp__lisp-code__source-check,mcp__lisp-code__edit ' \
+     && ! printf '%s' "$2" | grep -q 'edit-' \
      && printf '%s' "$2" | grep -q 'select:mcp__lisp-image__repl-spawn,mcp__lisp-image__repl-load-system,mcp__lisp-image__repl-eval,mcp__lisp-image__repl-compile,mcp__lisp-image__repl-run-tests,mcp__lisp-image__debug-backtrace,mcp__lisp-image__debug-frame-locals,mcp__lisp-image__debug-eval-in-frame,mcp__lisp-image__debug-invoke-restart,mcp__lisp-image__job-wait,mcp__lisp-image__output-read '
   then ok "$1"; else bad "$1" "$2"; fi
 }

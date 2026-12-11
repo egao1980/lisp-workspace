@@ -32,6 +32,7 @@ out="${LISP_MCP_OUTPUT:-}"
 [[ "${LISP_MCP_ACTION:-}" == build ]] || out=""
 [[ "${CL_STACK_CODE_PHASE:-}" == dump ]] && out="$CL_STACK_CODE_OUTPUT"
 [[ "${CL_STACK_CODE_PHASE:-}" == install ]] && exit 0
+[[ "${LISP_MCP_ACTION:-}" == install ]] && exit 0   # lisp-mcp.sh step 1 (install with the client)
 [[ -n "$out" ]] || { echo "fake ros: unexpected call" >&2; exit 3; }
 echo build >>"$FAKE_LOG"
 if [[ "${FAKE_BAD_BUILD:-0}" == 1 ]]; then

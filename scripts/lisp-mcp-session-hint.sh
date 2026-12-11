@@ -29,8 +29,8 @@ sel() {
   printf 'select:%s' "$out"
 }
 
-code=$(sel lisp-code source-outline source-read source-check edit-replace edit-insert edit-delete edit-structure edit-new-file)
+code=$(sel lisp-code source-outline source-read source-check edit)
 image=$(sel lisp-image repl-spawn repl-load-system repl-eval repl-compile repl-run-tests debug-backtrace debug-frame-locals debug-eval-in-frame debug-invoke-restart job-wait output-read)
 
-echo "lisp-mcp tools are deferred: load what the task needs up front in one ToolSearch call (join both lists with a comma for both). Editing: $code . Live image: $image . Edit forms by locator directly; no read first."
+echo "lisp-mcp tools are deferred: load what the task needs up front in one ToolSearch call (join both lists with a comma for both). Editing: $code . Live image: $image . Edit forms by locator directly; no read first; several changes = one edit call with several ops."
 exit 0

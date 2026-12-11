@@ -8,6 +8,10 @@ description: >-
 
 # lisp-mcp
 
+**Edit Lisp only through lisp-mcp.** When `lisp-code` is connected, read `.lisp` / `.asd` with `source-outline` / `source-read` and write them with `edit-*` (`edit-new-file` for new files), passing `expected_hash`. Never Edit/Write/MultiEdit, `sed` or heredocs on them; a PreToolUse hook denies the built-ins. In Claude Code the tools are deferred: load them first with one ToolSearch `select:mcp__lisp-code__source-read,mcp__lisp-code__edit-replace,...`. Subagent briefs that touch Lisp repeat this. Rule **lisp-mcp-edit**.
+
+**Run and debug in a live image.** `repl-spawn` (or `repl-connect`) once, `repl-load-system`, then `repl-eval` / `repl-run-tests`; after an edit `repl-compile` the changed forms (`path` + `locator`). Errors: use the returned debugger state (`debug-backtrace`, `debug-frame-locals`, `debug-eval-in-frame`, `debug-invoke-restart`), not print-and-rerun. Jobs `jN` → `job-wait`; `oN` → `output-read`; never re-run. A fresh image or cl-repo is only the named final check. Load `mcp__lisp-image__*` with one ToolSearch `select:` first. Workflow: skill **lisp-live-repair**; rule **lisp-mcp-image**.
+
 Repos: [`lisp-mcp`](https://github.com/egao1980/lisp-mcp) (server) · [`lisp-source-protocol`](https://github.com/egao1980/lisp-source-protocol) (CST, recovery, lint, edits) · [`repl-protocol`](https://github.com/egao1980/repl-protocol) + [`repl-backend-swank`](https://github.com/egao1980/repl-backend-swank) / [`repl-backend-slynk`](https://github.com/egao1980/repl-backend-slynk). MCP wire is `mcp-protocol` ≥ **0.3.0** (server notifications). Recipes: [cl-stack cookbook](https://github.com/egao1980/cl-stack/blob/main/docs/cookbooks/lisp-mcp.md).
 
 ## Wire it
@@ -45,7 +49,7 @@ stdout is JSON-RPC: the `.ros` launcher sends load output to stderr. Don't print
 
 **Sessions that are not Lisp (≥ 0.8.0).** `repl-spawn` `backend`: `swank`, `slynk`, `python`, `node`, `shell` (+ `program`: bash, zsh, sh, a path), `powershell`; `command` picks the interpreter. `repl-connect`: `port` (+ `token` for python / powershell) or `url` (node, page). `repl-list` shows language, version, context and capabilities: check it before debug / inspect / xref tools on such a session. A tool the runtime cannot do answers `<tool> needs the capability <cap> …`: do not retry it. `context` sits next to `package`: package (Lisp), module (Python), directory (shell), module or directory (PowerShell). `repl-trace` (`function`, `on`): entries come back under `Trace:` with the next result. Lisp only: `repl-run-tests`, `repl-compile` with a locator, `live: true`, `compile: true`. A shell has no debugger: the value of `repl-eval` is the exit status, and it runs any command, outside the sandbox of the caller's own shell tool. The four backend systems (`repl-backend-python`, `-shell`, `-cdp`, `-powershell`) are optional: a missing one is a tool error that names it.
 
-Locators: `defun foo`, `defmethod print-object (my-class t)`, `path:0.2.1`, `line:12[:col]`, `offset:N`, `hash:H`, `comment:N[-M]` (lisp-mcp ≥ 0.7.4: the comment lines starting on line N, through M; `line:N` on a top-level comment gives the same block; `source-outline` lists top-level blocks as `[comment:N]`). `edit-replace` (comments and/or forms) and `edit-delete` work on a comment block between forms. Never write `.lisp` with generic file tools when lisp-mcp is connected.
+Locators: `defun foo`, `defmethod print-object (my-class t)`, `path:0.2.1`, `line:12[:col]`, `offset:N`, `hash:H`, `comment:N[-M]` (lisp-mcp ≥ 0.7.4: the comment lines starting on line N, through M; `line:N` on a top-level comment gives the same block; `source-outline` lists top-level blocks as `[comment:N]`). `edit-replace` (comments and/or forms) and `edit-delete` work on a comment block between forms.
 
 ## Invariants (when changing the libraries)
 

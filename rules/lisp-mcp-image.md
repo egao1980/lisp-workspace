@@ -1,0 +1,23 @@
+---
+description: Explore and debug Common Lisp in a live lisp-mcp image instead of re-running from scratch
+# Claude Code
+paths:
+  - "**/*.lisp"
+  - "**/*.asd"
+# Cursor
+globs: "**/*.lisp,**/*.asd"
+alwaysApply: false
+---
+
+# Lisp: work in a live image
+
+Explore and debug through the `lisp-image` MCP server. Workflow: skill **lisp-live-repair**. Tools: skill **lisp-mcp-tooling**.
+
+- **Load first.** One ToolSearch call: `select:mcp__lisp-image__repl-spawn,mcp__lisp-image__repl-load-system,mcp__lisp-image__repl-eval,mcp__lisp-image__repl-compile,mcp__lisp-image__repl-run-tests,mcp__lisp-image__debug-backtrace,mcp__lisp-image__debug-frame-locals,mcp__lisp-image__debug-eval-in-frame,mcp__lisp-image__debug-invoke-restart,mcp__lisp-image__job-wait,mcp__lisp-image__output-read`.
+- **One image.** `repl-spawn` (or `repl-connect`) once, `repl-load-system`, then `repl-eval` / `repl-compile` / `repl-run-tests` against it. `repl-list` shows what is open.
+- **Explore** with `repl-describe`, `repl-apropos`, `repl-arglist`, `repl-documentation`, `repl-xref`, `repl-find-definitions`, `repl-macroexpand`, `inspect`.
+- **After an edit** recompile only the changed forms: `repl-compile` with `path` + `locator` (or the edit's `compile: true` where the server has both groups). No sbcl restart, no `sbcl --eval` / `cl-repo test` / ros script per change.
+- **On an error** use the debugger state that comes back: `debug-backtrace`, `debug-frame-locals`, `debug-eval-in-frame`, `debug-invoke-restart`. No re-runs with print statements.
+- **Long calls** become job `jN`: `job-wait` / `job-status`. Never start the same call again. Cut-short result `oN`: `output-read`, no re-run.
+- **Final check only:** a fresh image or the cl-repo CLI (clean load, test-op, CI parity). Name it as the final check.
+- **Subagent briefs** that touch Lisp repeat this rule.

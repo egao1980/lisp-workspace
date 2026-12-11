@@ -43,7 +43,7 @@ tool_name=$(printf '%s' "$input" | jq -r '.tool_name // "Edit"' 2>/dev/null)
 if [ "$tool_name" = "Write" ] && [ ! -e "$file_path" ]; then
   hint="new file -> mcp__lisp-code__edit-new-file"
 else
-  hint="change forms -> mcp__lisp-code__edit-replace / edit-insert / edit-delete / edit-structure (read first with source-outline / source-read, pass expected_hash)"
+  hint="change forms -> mcp__lisp-code__edit-replace / edit-insert / edit-delete / edit-structure (edit by locator directly, e.g. \"defun foo\"; no read needed, expected_hash optional)"
 fi
 
 reason="Lisp files are edited only with lisp-mcp structural tools (rule lisp-mcp-edit). ${tool_name} on ${file_path} is blocked: ${hint}. Load the deferred tools first with one ToolSearch call: select:mcp__lisp-code__source-outline,mcp__lisp-code__source-read,mcp__lisp-code__edit-replace,mcp__lisp-code__edit-insert,mcp__lisp-code__edit-delete,mcp__lisp-code__edit-structure,mcp__lisp-code__edit-new-file . No sed/heredoc workaround. If lisp-code is really not connected, say so (user may set LISP_EDIT_GUARD=off)."

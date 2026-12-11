@@ -38,7 +38,7 @@ A gap in the stack is fixed in the stack, not worked around with a third-party l
 
 **lisp-mcp (this plugin's MCP servers: `lisp-code` for source and edits, `lisp-image` for the live image).**
 - Read with `source-outline`, `source-read` and `source-check` (`lisp-code`); they never evaluate code.
-- Change `.lisp` and `.asd` files only through the `edit-*` tools (`lisp-code`). Pass a locator and the `expected_hash` from `source-read`. Every write is re-read and refused if it would unbalance the file. Wrap, splice, raise, slurp, barf, transpose, move and repair are `edit-structure` with an `op`.
+- Change `.lisp` and `.asd` files only through the `edit-*` tools (`lisp-code`). Edit by locator directly (`defun foo`), no read first; `expected_hash` only if you already have one. A miss or stale hash returns close matches or the current form + new hash: retry from that, no re-read. Every write is re-read and refused if it would unbalance the file. Wrap, splice, raise, slurp, barf, transpose, move and repair are `edit-structure` with an `op`.
 - Run code in a separate image (`lisp-image`): `repl-spawn`, then `repl-eval`, `repl-load-system`, `repl-run-tests`. Compile edited forms with `repl-compile` (path and locator).
 - An error comes back as a debugger state (`debug-*`, `inspect-*`), not a hang.
 - A call that outlasts its timeout becomes a job (`job-status`, `job-wait`). Do not start another copy while it runs.

@@ -8,7 +8,8 @@
 # Roswell and the cl-repo client are present but the executable is not built.
 #
 # A project that vendors this repo as .lisp-workspace (cl-workspace) already
-# loads AGENTS.md and the rules through CLAUDE.md: then this prints nothing.
+# loads AGENTS.md and the rules through CLAUDE.md: then this prints nothing
+# (its own SessionStart hook runs scripts/lisp-mcp-session-hint.sh).
 set -euo pipefail
 
 root="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -27,6 +28,10 @@ for rule in "$root"/rules/*.md; do
        front && /^---$/   { front = 0; next }
        !front' "$rule"
 done
+
+# One-line ToolSearch select: strings for the deferred lisp-mcp tools.
+echo
+"$root/scripts/lisp-mcp-session-hint.sh"
 
 missing=()
 export PATH="$HOME/.roswell/bin:$HOME/.local/bin:$PATH"

@@ -76,7 +76,7 @@ Or pre-configure a project's `.claude/settings.json`, so collaborators are offer
 |---|---|
 | Skills (`lisp-workspace:asdf`, `lisp-workspace:cl-unit-testing`, …) | [`skills/`](skills/) |
 | MCP servers `lisp-code` (`--tools code`) and `lisp-image` (`--tools image`) | [`scripts/lisp-mcp.sh`](scripts/lisp-mcp.sh), rooted at the project (`$CLAUDE_PROJECT_DIR`) |
-| Conventions and rules as session context | SessionStart hook [`scripts/plugin-session-start.sh`](scripts/plugin-session-start.sh): prints [`plugin/context.md`](plugin/context.md) and [`rules/`](rules/) |
+| Conventions and rules as session context | SessionStart hook [`scripts/plugin-session-start.sh`](scripts/plugin-session-start.sh): prints [`plugin/context.md`](plugin/context.md), [`rules/`](rules/) and the lisp-mcp ToolSearch hint ([`scripts/lisp-mcp-session-hint.sh`](scripts/lisp-mcp-session-hint.sh)) |
 
 - **Why a hook.** Plugins load no `CLAUDE.md` and no path-scoped rules, so the hook prints them.
 - **Toolchain checks.** It reports a missing Roswell or cl-repo client. When both are present, it starts the lisp-mcp executable build in the background, so the first MCP start is fast.

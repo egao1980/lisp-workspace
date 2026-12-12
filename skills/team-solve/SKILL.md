@@ -1,9 +1,11 @@
 ---
 name: team-solve
 description: >-
-  Use when implementing a cl-stack Common Lisp feature whose contract is a
-  capability brief plus an existing ASDF test-op, or when the user runs
-  /team-solve. Fresh agents, an on-disk ledger, and check-feature.sh is the verdict.
+  Required, without being asked, for a new cl-stack protocol or backend and for
+  any underspecified feature (the issue leaves the API or the acceptance tests
+  open). Also for a feature whose contract is a capability brief plus an ASDF
+  test-op, or when the user runs /team-solve. Contract first, then fresh agents,
+  an on-disk ledger, and check-feature.sh is the verdict.
 ---
 
 # team-solve
@@ -11,6 +13,23 @@ description: >-
 Ledger method from the [memdoor team-solve steps](https://github.com/guregodevo/memdoor/tree/main/examples/workflows/team-solve/steps) (Apache-2.0). The steps in `steps/` target a cl-stack feature: CLOS protocol or backend in the owning repo, graded by that repo's ASDF test-op.
 
 Not for Python contest problems, refactors with no failing test-op, or reviews.
+
+## When
+
+- **Required**, on your own initiative: a new protocol or backend; a feature whose issue or request does not fix the API or the acceptance tests.
+- Optional: a feature with a settled API and tests that already fail for it.
+- Not needed: bug fixes, version bumps, docs.
+
+A subagent that is given such a feature is the coordinator for it. This is the one case where a worker lane spawns agents.
+
+## Contract first
+
+The run needs a test system that already fails for the slice. When there is none, or it does not cover the slice, write the contract before the seal:
+
+- One contract author: a fresh agent, or you before you seal. Never the solver.
+- It adds the capability-brief section (API, conditions and restarts, locked decisions), the failing Rove tests under `tests/`, and `.team-solve/task.md`.
+- It runs the tests once and checks each one fails for the right reason (the missing feature, and not a typo, a wrong helper or a test no implementation could pass).
+- It commits the tests and the brief. Then the run starts at seal.
 
 ## Contract
 

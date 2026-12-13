@@ -12,6 +12,8 @@
 ;;;;   LISP_MCP_REGISTRY file with the source-registry form of the private tree (SOURCE=oci)
 ;;;;   LISP_MCP_OUTPUT   executable path for ACTION=build
 ;;;;   LISP_MCP_CACHE    cache directory; OCI installs go to <cache>/systems/
+;;;;   LISP_MCP_COMPRESSION  the saved core (ACTION=build): auto (default: zstd when the
+;;;;                     SBCL has :sb-core-compression), a zstd level, or no
 ;;;;   LISP_MCP_WORKSPACE  workspace root (for SOURCE=checkout)
 ;;;;   CL_REPOSITORY_DEST  the OCI-installed cl-repository client (default ~/.cl-repository-client)
 ;;;;   LISP_MCP_ARGS     server arguments, separated by ASCII 31 (unit separator)
@@ -260,6 +262,16 @@ saved executable has no SBCL_HOME: `(require :sb-cltl2)` would fail in it."
           (t (load-from-registry))))
   "The source registry lisp-mcp was loaded with.")
 
+(defun core-compression ()
+  "The :compression argument for the saved core, from LISP_MCP_COMPRESSION:
+auto (default) or yes = SBCL's default zstd level, a number = that level,
+no / 0 = none. NIL whenever the Lisp lacks :sb-core-compression."
+  (let ((value (string-downcase (env "LISP_MCP_COMPRESSION" "auto"))))
+    (cond ((not (member :sb-core-compression *features*)) nil)
+          ((member value '("no" "0" "off" "false" "nil") :test #'equal) nil)
+          ((every #'digit-char-p value) (parse-integer value))
+          (t t))))
+
 (defun server-args ()
   (let ((raw (env "LISP_MCP_ARGS")))
     (and raw (uiop:split-string raw :separator (list (code-char 31))))))
@@ -288,7 +300,13 @@ saved executable has no SBCL_HOME: `(require :sb-cltl2)` would fail in it."
             (lambda ()
               (asdf:initialize-source-registry registry)
               (uiop:symbol-call :lisp-mcp :main :args (uiop:command-line-arguments))))
-      (uiop:dump-image output :executable t))
+      (let ((compression (core-compression)))
+        (format *error-output* "~&lisp-mcp: core compression ~A~%"
+                (cond ((null compression) "off")
+                      ((eq compression t) "zstd")
+                      (t (format nil "zstd level ~D" compression))))
+        (apply #'uiop:dump-image output :executable t
+               (and compression (list :compression compression)))))
     (progn
       (uiop:symbol-call :lisp-mcp :main :args (server-args))
       (uiop:quit 0)))

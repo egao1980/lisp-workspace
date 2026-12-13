@@ -8,7 +8,11 @@
 #
 # Env: CL_STACK_CODE_VERSION (OCI tag, default below), CL_STACK_CODE_BIN (executable path),
 # CL_STACK_CODE_PROVIDERS (in-process model providers to install with it: "llama-cpp",
-# "vllm-cpp", or both; their own executable, named with a +llama-cpp suffix; >= 0.18.0).
+# "vllm-cpp", or both; their own executable, named with a +llama-cpp suffix; >= 0.18.0),
+# CL_STACK_CODE_COMPRESSION (the saved core: auto (default) = zstd when the SBCL has
+# :sb-core-compression, a number = that zstd level, no = uncompressed).
+# Sizes, cl-stack-code 0.19.0 on SBCL 2.6.11 arm64: 127 MB raw, 28 MB zstd; --version
+# ~430 ms raw, ~490 ms zstd (lisp-workspace#234).
 # The first run builds the executable (cl-stack-code and deps from ghcr.io through the
 # cl-repository client) into ~/.cache/cl-stack-code/; bootstrap.sh does it ahead of time.
 # The executable's name carries the version and the Lisp, so bumping VERSION or

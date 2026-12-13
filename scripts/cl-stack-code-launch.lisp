@@ -19,6 +19,8 @@
 ;;;;   CL_STACK_CODE_OUTPUT   executable path (dump)
 ;;;;   CL_STACK_CODE_CACHE    cache directory; OCI installs go to <cache>/systems/
 ;;;;   CL_STACK_CODE_NATIVES  file to list the foreign libraries the image reopens
+;;;;   CL_STACK_CODE_COMPRESSION  the saved core (dump): auto (default: zstd when the
+;;;;                          SBCL has :sb-core-compression), a zstd level, or no
 ;;;;   CL_REPOSITORY_DEST     the OCI-installed cl-repository client (default ~/.cl-repository-client)
 ;;;;
 ;;;; Everything printed while loading goes to stderr. The launcher runs
@@ -156,6 +158,16 @@ workspace checkouts."
                                         :separator '(#\Space #\, #\Tab))
                   :test #'string=)))
 
+(defun core-compression ()
+  "The :compression argument for the saved core, from CL_STACK_CODE_COMPRESSION:
+auto (default) or yes = SBCL's default zstd level, a number = that level,
+no / 0 = none. NIL whenever the Lisp lacks :sb-core-compression."
+  (let ((value (string-downcase (env "CL_STACK_CODE_COMPRESSION" "auto"))))
+    (cond ((not (member :sb-core-compression *features*)) nil)
+          ((member value '("no" "0" "off" "false" "nil") :test #'equal) nil)
+          ((every #'digit-char-p value) (parse-integer value))
+          (t t))))
+
 (defun load-and-dump ()
   (let* ((version (required-env "CL_STACK_CODE_VERSION"))
          (output (required-env "CL_STACK_CODE_OUTPUT"))
@@ -192,7 +204,13 @@ workspace checkouts."
           (lambda ()
             (asdf:initialize-source-registry registry)
             (uiop:symbol-call :cl-stack-code :main)))
-    (uiop:dump-image output :executable t)))
+    (let ((compression (core-compression)))
+      (format *error-output* "~&cl-stack-code: core compression ~A~%"
+              (cond ((null compression) "off")
+                    ((eq compression t) "zstd")
+                    (t (format nil "zstd level ~D" compression))))
+      (apply #'uiop:dump-image output :executable t
+             (and compression (list :compression compression))))))
 
 (let ((phase (env "CL_STACK_CODE_PHASE" "install")))
   (cond ((string= phase "install")

@@ -7,7 +7,11 @@
 #   lisp-mcp.sh --which         print what would run
 #
 # Env: LISP_MCP_VERSION (OCI tag, default below), LISP_MCP_SOURCE=checkout (run the
-# workspace checkouts: for developing lisp-mcp itself), LISP_MCP_BIN (executable path).
+# workspace checkouts: for developing lisp-mcp itself), LISP_MCP_BIN (executable path),
+# LISP_MCP_COMPRESSION (the saved core: auto (default) = zstd when the SBCL has
+# :sb-core-compression, a number = that zstd level, no = uncompressed).
+# Sizes, lisp-mcp 0.16.0 on SBCL 2.6.11 arm64: 90 MB raw, 19 MB zstd; start
+# (--version or MCP initialize) ~200 ms raw, ~250 ms zstd (lisp-workspace#234).
 # The first start builds the executable (lisp-mcp and deps from ghcr.io over the
 # cl-stack async HTTP backend) into ~/.cache/lisp-mcp/; bootstrap.sh does it ahead
 # of time so the MCP client does not wait. Bump LISP_MCP_VERSION to upgrade.

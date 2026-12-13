@@ -12,7 +12,8 @@
 #   - a good cached executable with a matching stamp is not probed or rebuilt;
 #   - a changed OS / Lisp / client stamp re-probes a good executable without a rebuild;
 #   - a truncated executable is rebuilt;
-#   - a rebuild that still does not start fails after one build (no loop).
+#   - a rebuild that still does not start fails after one build (no loop);
+#   - LISP_MCP_COMPRESSION / CL_STACK_CODE_COMPRESSION reach the dump (#234).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,7 +35,7 @@ out="${LISP_MCP_OUTPUT:-}"
 [[ "${CL_STACK_CODE_PHASE:-}" == install ]] && exit 0
 [[ "${LISP_MCP_ACTION:-}" == install ]] && exit 0   # lisp-mcp.sh step 1 (install with the client)
 [[ -n "$out" ]] || { echo "fake ros: unexpected call" >&2; exit 3; }
-echo build >>"$FAKE_LOG"
+echo "build compression=${LISP_MCP_COMPRESSION:-}${CL_STACK_CODE_COMPRESSION:-}" >>"$FAKE_LOG"
 if [[ "${FAKE_BAD_BUILD:-0}" == 1 ]]; then
   printf '#!/bin/sh\necho "failed to allocate 1048576 bytes at 0x300100000" >&2\nexit 1\n' >"$out"
 else
@@ -95,6 +96,11 @@ run_case() {  # run_case NAME LAUNCHER BIN [launcher args]
   check "$name: still broken after rebuild fails" [ "$status" != 0 ]
   check "$name: still broken, one build only" [ "$(count build)" = "$((b0 + 1))" ]
   check "$name: still broken, says so" grep -q 'does not start either' "$T/err"
+
+  # 6. the compression switch reaches the dump step
+  rm -f "$bin" "$bin.stamp"; : >"$FAKE_LOG"
+  LISP_MCP_COMPRESSION=no CL_STACK_CODE_COMPRESSION=no "$launcher" "$@" z >/dev/null 2>&1 || true
+  check "$name: compression switch passed to the build" grep -q 'build compression=no' "$FAKE_LOG"
 }
 
 # lisp-mcp passes --root; give one so its output is predictable

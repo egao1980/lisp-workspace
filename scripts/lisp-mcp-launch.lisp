@@ -52,9 +52,11 @@
   '("swank" "slynk"
     ;; lisp-mcp >= 0.8.0: optional runtimes for repl-spawn (python, shell, node / page, powershell)
     "repl-backend-python" "repl-backend-shell" "repl-backend-cdp" "repl-backend-powershell"
-    ;; lisp-mcp/http (--transport http), loaded by the server when asked for,
-    ;; and the HTTP server that transport loads when it starts
-    "mcp-backend-streamable-http" "http-server-backend-hunchentoot")
+    ;; lisp-mcp/http (--transport http) and the HTTP server that transport
+    ;; starts; lisp-mcp >= 0.22.0 also takes session ids and the token compare
+    ;; from secrets-protocol's backend (lisp-mcp#118)
+    "mcp-backend-streamable-http" "http-server-backend-hunchentoot"
+    "secrets-protocol" "crypto-backend-ironclad")
   "Systems installed next to lisp-mcp in its private tree that the server does
 not load at start: repl-spawn images load swank / slynk with ASDF from this
 tree, and the server looks the others up when a call or an option asks for one.")
@@ -208,7 +210,11 @@ transport, their natives) then loads fresh from the same tree. → the registry 
         (systems (systems-directory))
         (version (env "LISP_MCP_VERSION")))
     (asdf:initialize-source-registry form)
-    (asdf:load-system "lisp-mcp")
+    (progn
+      (asdf:load-system "lisp-mcp")
+      ;; lisp-mcp#118: the one shared server runs --transport http; load it now, so
+      ;; a start (and the client's headersHelper waiting on it) does not compile it
+      (asdf:load-system "lisp-mcp/http"))
     (let ((source (asdf:system-source-directory "lisp-mcp")))
       (unless (uiop:subpathp source systems)
         (error "lisp-mcp was loaded from ~A, not from the OCI install" source)))

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "lisp-code": {
+      "type": "http",
+      "url": "http://127.0.0.1:${LISP_MCP_PORT:-7391}/code",
+      "headersHelper": "bash -c 'exec \"${CLAUDE_PROJECT_DIR:-$PWD}/.lisp-workspace/scripts/lisp-mcp.sh\" server headers'"
+    },
+    "lisp-image": {
+      "type": "http",
+      "url": "http://127.0.0.1:${LISP_MCP_PORT:-7391}/image",
+      "headersHelper": "bash -c 'exec \"${CLAUDE_PROJECT_DIR:-$PWD}/.lisp-workspace/scripts/lisp-mcp.sh\" server headers'"
+    }
+  }
+}

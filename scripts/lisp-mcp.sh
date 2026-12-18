@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lisp-mcp, the workspace's Lisp MCP server (stdio by default).
+# lisp-mcp, the workspace's Lisp MCP server: stdio, or `server …` for one shared HTTP server.
 #
 #   lisp-mcp.sh [server args]   serve; --root defaults to $LISP_MCP_ROOT, $CLAUDE_PROJECT_DIR or $PWD;
 #                               other args pass through (e.g. --tools code | --tools image)
@@ -31,7 +31,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE="$(cd "$HERE/../.." && pwd)"
-VERSION="${LISP_MCP_VERSION:-0.21.0}"
+VERSION="${LISP_MCP_VERSION:-0.22.0}"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/lisp-mcp"
 BIN="${LISP_MCP_BIN:-$CACHE/lisp-mcp-$VERSION}"
 STAMP="$BIN.stamp"
@@ -158,6 +158,162 @@ ensure_bin() {  # make $BIN an executable that starts: build it when missing, re
   fi
   rm -f "$PROBE_LOG"; write_stamp
 }
+
+# --- One server for every session (lisp-mcp >= 0.22.0, lisp-mcp#118) ---------
+# `lisp-mcp.sh server CMD` runs one long-lived lisp-mcp over HTTP on loopback
+# for every client session; clients connect by URL (/mcp all tools, /code,
+# /image). State: $STATE_DIR (pid, port, version, token 0600, log, lock).
+#   start     start it unless it answers; safe when several callers race (lock)
+#   status    up or down, pid, port, version, log; says when the launcher's
+#             version is newer than the running one (it never kills it)
+#   stop      stop it (its images stop with it)
+#   restart   stop, then start
+#   headers   start it if needed (in the background), then print the request
+#             headers as JSON: the token and Lisp-Mcp-Root (the project).
+#             Claude Code `headersHelper`; it runs on every connect.
+#   url       the /mcp URL
+# Env: LISP_MCP_PORT (7391), LISP_MCP_SERVER_ROOT ($HOME: the bound; sessions
+# narrow it with Lisp-Mcp-Root), LISP_MCP_STATE_DIR, LISP_MCP_START_TIMEOUT (60 s),
+# LISP_MCP_LOG_MAX (10 MB: the log moves to server.log.1 at start past that),
+# LISP_MCP_ORPHAN_TIMEOUT (unset: images of ended sessions are kept).
+STATE_DIR="${LISP_MCP_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/lisp-mcp}"
+PORT="${LISP_MCP_PORT:-7391}"
+SERVER_ROOT="${LISP_MCP_SERVER_ROOT:-$HOME}"
+START_TIMEOUT="${LISP_MCP_START_TIMEOUT:-60}"
+LOG_MAX="${LISP_MCP_LOG_MAX:-10485760}"
+S_LOG="$STATE_DIR/server.log" S_PID="$STATE_DIR/server.pid" S_PORT="$STATE_DIR/server.port"
+S_VER="$STATE_DIR/server.version" S_TOKEN="$STATE_DIR/token" S_LOCK="$STATE_DIR/server.lock"
+
+health() { curl -s -m 2 "http://127.0.0.1:$PORT/health" 2>/dev/null || true; }
+server_up() { [[ "$(health)" == "lisp-mcp "* ]]; }
+running_version() { health | awk '{ print $2 }'; }
+pid_alive() { [[ -s "$S_PID" ]] && kill -0 "$(cat "$S_PID")" 2>/dev/null; }
+note() { mkdir -p "$STATE_DIR" && printf '%s lisp-mcp.sh: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$S_LOG"; }
+
+ensure_token() {  # a 0600 file with 64 hex digits, made once
+  [[ -s "$S_TOKEN" ]] && { chmod 600 "$S_TOKEN"; return 0; }
+  local tok
+  tok="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+  [[ ${#tok} == 64 ]] || { echo "lisp-mcp: cannot read /dev/urandom" >&2; return 1; }
+  (umask 077 && printf '%s\n' "$tok" >"$S_TOKEN.tmp.$$" && mv -f "$S_TOKEN.tmp.$$" "$S_TOKEN")
+}
+
+rotate_log() {
+  [[ -f "$S_LOG" ]] || return 0
+  local size; size="$(wc -c <"$S_LOG" | tr -d ' ')"
+  (( size > LOG_MAX )) && mv -f "$S_LOG" "$S_LOG.1"
+  return 0
+}
+
+wait_up() {  # wait_up SECONDS: 0 once /health answers
+  local i
+  for ((i = 0; i < $1 * 4; i++)); do server_up && return 0; sleep 0.25; done
+  return 1
+}
+
+version_note() {  # the launcher has a newer lisp-mcp than the running server: tell, never kill
+  local running; running="$(running_version)"
+  if [[ -n "$running" && "$running" != "$VERSION" ]]; then
+    echo "lisp-mcp: the server runs $running; this launcher has $VERSION. \`lisp-mcp.sh server restart\` switches (its images stop)."
+  fi
+}
+
+lock_server() {  # mkdir lock; a lock older than START_TIMEOUT + 30 s is stale
+  local waited=0
+  until mkdir "$S_LOCK" 2>/dev/null; do
+    if [[ -n "$(find "$S_LOCK" -maxdepth 0 -mmin +$(( (START_TIMEOUT + 89) / 60 )) 2>/dev/null)" ]]; then
+      rmdir "$S_LOCK" 2>/dev/null || true; continue
+    fi
+    sleep 0.25; waited=$((waited + 1))
+    if (( waited > (START_TIMEOUT + 30) * 4 )); then echo "lisp-mcp: $S_LOCK is held" >&2; return 1; fi
+  done
+  return 0
+}
+
+server_start() {
+  mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR"
+  server_up && return 0
+  lock_server || return 1
+  local status=0
+  start_locked || status=$?
+  rmdir "$S_LOCK" 2>/dev/null || true
+  return $status
+}
+
+start_locked() {  # server_start's work, under the lock
+  server_up && return 0                      # another caller started it meanwhile
+  if pid_alive; then                         # started, not answering yet (or hung)
+    wait_up "$START_TIMEOUT" && return 0
+    echo "lisp-mcp: pid $(cat "$S_PID") does not answer on port $PORT; see $S_LOG, or lisp-mcp.sh server restart" >&2
+    return 1
+  fi
+  rm -f "$S_PID"                             # stale: the process is gone
+  if [[ "$SOURCE" != checkout && -z "${LISP_MCP_BIN_OVERRIDE:-}" ]]; then
+    ensure_bin >>"$S_LOG" 2>&1 || { echo "lisp-mcp: the build failed; see $S_LOG" >&2; return 1; }
+  fi
+  ensure_token || return 1
+  rotate_log
+  note "starting $BIN on 127.0.0.1:$PORT (root $SERVER_ROOT)"
+  local orphan=()
+  [[ -n "${LISP_MCP_ORPHAN_TIMEOUT:-}" ]] && orphan=(--orphan-timeout "$LISP_MCP_ORPHAN_TIMEOUT")
+  local cmd=("$BIN")
+  [[ "$SOURCE" == checkout ]] && cmd=("$HERE/lisp-mcp.sh")   # loads the checkouts on each start
+  nohup "${cmd[@]}" --transport http --host 127.0.0.1 --port "$PORT" --root "$SERVER_ROOT" \
+        --token-file "$S_TOKEN" --log "$S_LOG" "${orphan[@]+"${orphan[@]}"}" </dev/null >>"$S_LOG" 2>&1 &
+  echo $! >"$S_PID"; echo "$PORT" >"$S_PORT"; echo "$VERSION" >"$S_VER"
+  wait_up "$START_TIMEOUT" && return 0
+  echo "lisp-mcp: the server did not answer within ${START_TIMEOUT}s; see $S_LOG" >&2
+  return 1
+}
+
+server_stop() {
+  pid_alive || { rm -f "$S_PID"; echo "lisp-mcp: not running"; return 0; }
+  local pid i; pid="$(cat "$S_PID")"
+  kill -TERM "$pid" 2>/dev/null || true
+  for ((i = 0; i < 40; i++)); do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
+  kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+  rm -f "$S_PID"; note "stopped pid $pid"; echo "lisp-mcp: stopped pid $pid"
+}
+
+server_status() {
+  if server_up; then
+    echo "lisp-mcp $(running_version): up on http://127.0.0.1:$PORT/ (/mcp, /code, /image), pid $(cat "$S_PID" 2>/dev/null || echo '?')"
+    echo "  log $S_LOG; token $S_TOKEN; root $SERVER_ROOT"
+    version_note
+  else
+    echo "lisp-mcp: down on port $PORT$(pid_alive && echo " (pid $(cat "$S_PID") alive, not answering)")"
+    return 1
+  fi
+}
+
+json_string() { local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; printf '"%s"' "$s"; }
+
+server_headers() {  # never fails and prints only JSON: a failed start shows on the next connect
+  mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR"
+  ensure_token >/dev/null 2>&1 || true
+  if ! server_up; then
+    # in the background: a first build outlasts the client's helper timeout
+    ( server_start >>"$S_LOG" 2>&1 & )
+    wait_up 8 || true
+  fi
+  local root="${LISP_MCP_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+  printf '{"Authorization": %s, "Lisp-Mcp-Root": %s}\n' \
+    "$(json_string "Bearer $(head -1 "$S_TOKEN" 2>/dev/null)")" "$(json_string "$root")"
+}
+
+if [[ "${1:-}" == server ]]; then
+  [[ -n "${LISP_MCP_BIN:-}" ]] && LISP_MCP_BIN_OVERRIDE=1
+  case "${2:-}" in
+    start) server_start && { version_note; echo "lisp-mcp: up on http://127.0.0.1:$PORT/"; } ;;
+    stop) server_stop ;;
+    restart) server_stop >/dev/null; server_start && echo "lisp-mcp: up on http://127.0.0.1:$PORT/" ;;
+    status) server_status ;;
+    headers) server_headers; exit 0 ;;
+    url) echo "http://127.0.0.1:$PORT/mcp" ;;
+    *) sed -n '/^# --- One server/,/^# LISP_MCP_LOG_MAX/p' "$0" >&2; exit 2 ;;
+  esac
+  exit $?
+fi
 
 case "${1:-}" in
   --build)

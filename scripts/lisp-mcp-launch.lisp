@@ -140,6 +140,21 @@ name → version from this install) names, else the newest. lisp-mcp is VERSION.
       (:tree ,(namestring systems))
       :ignore-inherited-configuration)))
 
+(defun http-pins (systems version)
+  "(name :version V) for each versioned dependency of lisp-mcp/http in the
+installed lisp-mcp.asd under SYSTEMS. Installing lisp-mcp resolves its primary
+system only, and the install keeps what is already in the tree: without these
+the tree can hold an older http-server-protocol or secrets-protocol than
+lisp-mcp/http asks for (lisp-mcp#118)."
+  (let ((asd (merge-pathnames (format nil "lisp-mcp/~@[~A/~]lisp-mcp.asd" version) systems)))
+    (when (probe-file asd)
+      (asdf:load-asd asd)
+      (let ((http (asdf:find-system "lisp-mcp/http" nil)))
+        (when http
+          (loop for dep in (asdf:system-depends-on http)
+                when (and (consp dep) (eq (first dep) :version))
+                  collect (list (second dep) :version (third dep))))))))
+
 (defun install-from-oci ()
   "Step 1, in an image with the cl-repository client: install lisp-mcp and its
 closure into the private tree and write the source registry for it. lisp-mcp is
@@ -171,7 +186,11 @@ process (step 2, LOAD-FROM-REGISTRY)."
     ;; server's image has none of that, so everything goes into the private tree.
     (progv (list (find-symbol "*PROTECT-LOADED-SYSTEMS*" "CL-REPOSITORY-CLIENT/PROTECTED-SYSTEMS")) (list nil)
       (uiop:symbol-call :cl-repo :ensure-systems "lisp-mcp" :version version :default-source :oci
-                        :with *install-roots*))
+                        :with *install-roots*)
+      (let ((pins (http-pins systems version)))
+        (when pins
+          (uiop:symbol-call :cl-repo :ensure-systems "lisp-mcp" :version version :default-source :oci
+                            :with pins))))
     (loop repeat 5
           for outside = (progn
                           ;; the private tree first, so that only what it lacks is found in the client's

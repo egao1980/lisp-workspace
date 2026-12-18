@@ -16,6 +16,7 @@ This repository is public and shared: it holds what helps any Common Lisp or cl-
 - **Formal models:** `defspec` → Quint/TLA+ (skill **spec-dsl**), Quint + local TLC (**quint-modeling**), trace replay against impls (**spec-mbt-conformance**).
 - **Syntax check without eval:** skill **cl-static-eclector**. Lisp MCP server: skill **lisp-mcp-tooling** (first-party `lisp-mcp`); legacy cl-ai-project/cl-mcp: **cl-mcp-tooling**.
 - **CI / publish:** skill **cl-repository-ci**.
+- **Windows:** each `scripts/*.sh` has a `*.ps1` twin (same CLI, `pwsh`): use it where bash is missing, change both together. [README](README.md#windows).
 
 ## Always
 

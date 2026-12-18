@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/plugin-session-start.sh",
+            "command": "case \"$OSTYPE\" in msys*|cygwin*) command -v pwsh >/dev/null 2>&1 && exec pwsh -NoProfile -NonInteractive -File \"${CLAUDE_PLUGIN_ROOT}/scripts/plugin-session-start.ps1\";; esac; exec \"${CLAUDE_PLUGIN_ROOT}\"/scripts/plugin-session-start.sh",
             "timeout": 30
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/lisp-edit-guard.sh",
+            "command": "case \"$OSTYPE\" in msys*|cygwin*) command -v pwsh >/dev/null 2>&1 && exec pwsh -NoProfile -NonInteractive -File \"${CLAUDE_PLUGIN_ROOT}/scripts/lisp-edit-guard.ps1\";; esac; exec \"${CLAUDE_PLUGIN_ROOT}\"/scripts/lisp-edit-guard.sh",
             "timeout": 10
           }
         ]

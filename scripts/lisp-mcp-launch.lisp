@@ -53,10 +53,8 @@
     ;; lisp-mcp >= 0.8.0: optional runtimes for repl-spawn (python, shell, node / page, powershell)
     "repl-backend-python" "repl-backend-shell" "repl-backend-cdp" "repl-backend-powershell"
     ;; lisp-mcp/http (--transport http) and the HTTP server that transport
-    ;; starts; lisp-mcp >= 0.22.0 also takes session ids and the token compare
-    ;; from secrets-protocol's backend (lisp-mcp#118)
-    "mcp-backend-streamable-http" "http-server-backend-hunchentoot"
-    "secrets-protocol" "crypto-backend-ironclad")
+    ;; starts; the build also loads lisp-mcp/http (lisp-mcp#118)
+    "mcp-backend-streamable-http" "http-server-backend-hunchentoot")
   "Systems installed next to lisp-mcp in its private tree that the server does
 not load at start: repl-spawn images load swank / slynk with ASDF from this
 tree, and the server looks the others up when a call or an option asks for one.")

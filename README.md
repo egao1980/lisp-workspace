@@ -213,3 +213,13 @@ devcontainer exec --workspace-folder . ros run
 ## ASDF
 
 Snippets are named `50-lisp-workspace-<name>.conf`. Override config root with `XDG_CONFIG_HOME` if needed.
+
+## Windows
+
+Every script in `scripts/` (and `skills/team-solve/check-feature.sh`) has a PowerShell twin, `*.ps1` beside it, with the same options, environment, output and exit codes. They need PowerShell 7.5 (`pwsh`), not bash, jq or awk. Change a script and its twin together; each has its tests (`scripts/test-*.ps1`, `skills/team-solve/test-checker.ps1`).
+
+- `link-agent-config.ps1` makes the same links; Windows symlinks need Developer Mode (or an elevated shell). It links `.mcp.json` and `.cursor/mcp.json` to `mcp/*.windows.mcp.json`, which start `lisp-mcp.ps1` with `pwsh`.
+- The hooks (`hooks/hooks.json`, and a workspace root's `.claude/settings.json`) run the `.ps1` twin when Claude Code runs them through Git Bash and `pwsh` is on PATH, else the `.sh`.
+- The launchers cache `lisp-mcp-<version>.exe` and `cl-stack-code-<version>-<lisp>.exe`; a running executable is renamed aside, not overwritten, by a rebuild.
+- ASDF on Windows reads `%LOCALAPPDATA%\config\common-lisp\source-registry.conf.d\` unless `XDG_CONFIG_HOME` is set; `add-cl-project.ps1` writes there.
+- Not covered: the plugin manifest's MCP servers start `scripts/lisp-mcp.sh` directly, which Windows cannot run; use the workspace `.mcp.json` there.

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "lisp-code": {
+      "command": "pwsh",
+      "args": ["-NoProfile", "-NonInteractive", "-File", "${workspaceFolder}/.lisp-workspace/scripts/lisp-mcp.ps1", "--root", "${workspaceFolder}", "--tools", "code"]
+    },
+    "lisp-image": {
+      "command": "pwsh",
+      "args": ["-NoProfile", "-NonInteractive", "-File", "${workspaceFolder}/.lisp-workspace/scripts/lisp-mcp.ps1", "--root", "${workspaceFolder}", "--tools", "image"]
+    }
+  }
+}

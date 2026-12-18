@@ -22,6 +22,7 @@ trap cleanup EXIT
 PORT="$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1:0")->sockport')"
 export LISP_MCP_STATE_DIR="$T/state" LISP_MCP_PORT="$PORT" LISP_MCP_BIN="$T/fake-lisp-mcp"
 export LISP_MCP_VERSION=9.9.9 LISP_MCP_START_TIMEOUT=20 LISP_MCP_ROOT="$T/project"
+export LISP_MCP_SERVER_ROOTS="$T/x1:$T/x2"
 unset LISP_MCP_SOURCE
 mkdir -p "$T/project"
 
@@ -50,6 +51,7 @@ check "three starts at once all succeed" bash -c "[[ \$(cat '$T'/rc.* | grep -cx
 check "three starts at once start one server" bash -c "[[ \$(wc -l <'$T/starts' | tr -d ' ') == 1 ]]"
 check "the server gets --transport http, the port and the token file" \
   grep -q -- "--transport http --host 127.0.0.1 --port $PORT .*--token-file $T/state/token --log $T/state/server.log" "$T/starts"
+check "LISP_MCP_SERVER_ROOTS: one --root each, after the first" grep -q -- "--root $T/x1 --root $T/x2 --token-file" "$T/starts"
 check "token file is 0600" bash -c "[[ \$(ls -l '$T/state/token' | cut -c1-10) == -rw------- ]]"
 check "token is 64 hex digits" grep -Eq '^[0-9a-f]{64}$' "$T/state/token"
 check "status says up" bash -c "'$L' server status | grep -q 'lisp-mcp 9.9.9: up'"

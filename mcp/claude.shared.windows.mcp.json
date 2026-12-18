@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "lisp-code": {
+      "type": "http",
+      "url": "http://127.0.0.1:${LISP_MCP_PORT:-7391}/code",
+      "headersHelper": "pwsh -NoProfile -NonInteractive -File .lisp-workspace/scripts/lisp-mcp.ps1 server headers"
+    },
+    "lisp-image": {
+      "type": "http",
+      "url": "http://127.0.0.1:${LISP_MCP_PORT:-7391}/image",
+      "headersHelper": "pwsh -NoProfile -NonInteractive -File .lisp-workspace/scripts/lisp-mcp.ps1 server headers"
+    }
+  }
+}

@@ -14,7 +14,9 @@
 #   .claude/skills/<name>, .claude/rules/<name>.md   (Claude Code)
 #   .cursor/skills/<name>, .cursor/rules/<name>.mdc  (Cursor)
 #   .mcp.json, .cursor/mcp.json -> mcp/*.mcp.json    (lisp-mcp server; on Windows the
-#                                                     *.windows.mcp.json ones, which run lisp-mcp.ps1)
+#                                                     *.windows.mcp.json ones, which run lisp-mcp.ps1;
+#                                                     LISP_MCP_MODE=shared or a .lisp-mcp-mode file
+#                                                     "shared": the one HTTP server)
 # Shared entries are linked first, then the root's: a root skill or rule with
 # the same name wins.
 #
@@ -135,8 +137,13 @@ Add-SkillLinks '.cursor/skills' '../..'
 Add-RuleLinks '.cursor/rules' '../..' 'mdc'
 
 $flavour = if ($Windows) { '.windows' } else { '' }
-"==> MCP (.mcp.json, .cursor/mcp.json -> lisp-mcp$(if ($Windows) { ', Windows: lisp-mcp.ps1' }))"
-New-AgentLink "$Rel/mcp/claude$flavour.mcp.json" '.mcp.json'
+# Claude Code: two stdio servers per session (default), or the one shared HTTP
+# server (lisp-mcp >= 0.22.0; `lisp-mcp.ps1 server`) when LISP_MCP_MODE=shared
+# or the root has a file .lisp-mcp-mode that says shared.
+$mode = if ($env:LISP_MCP_MODE) { $env:LISP_MCP_MODE } elseif (Test-Path -LiteralPath '.lisp-mcp-mode' -PathType Leaf) { "$(@(Get-Content -LiteralPath '.lisp-mcp-mode' -TotalCount 1)[0])".Trim() } else { '' }
+$claudeMcp = if ($mode -ceq 'shared') { "claude.shared$flavour.mcp.json" } else { "claude$flavour.mcp.json" }
+"==> MCP (.mcp.json -> $claudeMcp, .cursor/mcp.json -> lisp-mcp$(if ($Windows) { ', Windows: lisp-mcp.ps1' }))"
+New-AgentLink "$Rel/mcp/$claudeMcp" '.mcp.json'
 New-AgentLink "../$Rel/mcp/cursor$flavour.mcp.json" '.cursor/mcp.json'
 
 "==> Agent config linked into $Root"

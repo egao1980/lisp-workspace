@@ -31,7 +31,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE="$(cd "$HERE/../.." && pwd)"
-VERSION="${LISP_MCP_VERSION:-0.22.0}"
+VERSION="${LISP_MCP_VERSION:-0.23.0}"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/lisp-mcp"
 BIN="${LISP_MCP_BIN:-$CACHE/lisp-mcp-$VERSION}"
 STAMP="$BIN.stamp"
@@ -173,12 +173,16 @@ ensure_bin() {  # make $BIN an executable that starts: build it when missing, re
 #             Claude Code `headersHelper`; it runs on every connect.
 #   url       the /mcp URL
 # Env: LISP_MCP_PORT (7391), LISP_MCP_SERVER_ROOT ($HOME: the bound; sessions
-# narrow it with Lisp-Mcp-Root), LISP_MCP_STATE_DIR, LISP_MCP_START_TIMEOUT (60 s),
+# narrow it with Lisp-Mcp-Root), LISP_MCP_SERVER_ROOTS (more bounds, ':'-separated), LISP_MCP_STATE_DIR, LISP_MCP_START_TIMEOUT (60 s),
 # LISP_MCP_LOG_MAX (10 MB: the log moves to server.log.1 at start past that),
 # LISP_MCP_ORPHAN_TIMEOUT (unset: images of ended sessions are kept).
 STATE_DIR="${LISP_MCP_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/lisp-mcp}"
 PORT="${LISP_MCP_PORT:-7391}"
 SERVER_ROOT="${LISP_MCP_SERVER_ROOT:-$HOME}"
+# every bound, one --root each (lisp-mcp >= 0.23.0, lisp-mcp#127): SERVER_ROOT, then LISP_MCP_SERVER_ROOTS
+ROOT_ARGS=(--root "$SERVER_ROOT")
+IFS=: read -r -a _more <<<"${LISP_MCP_SERVER_ROOTS:-}"
+for r in "${_more[@]+"${_more[@]}"}"; do if [[ -n "$r" ]]; then ROOT_ARGS+=(--root "$r"); fi; done
 START_TIMEOUT="${LISP_MCP_START_TIMEOUT:-60}"
 LOG_MAX="${LISP_MCP_LOG_MAX:-10485760}"
 S_LOG="$STATE_DIR/server.log" S_PID="$STATE_DIR/server.pid" S_PORT="$STATE_DIR/server.port"
@@ -253,12 +257,12 @@ start_locked() {  # server_start's work, under the lock
   fi
   ensure_token || return 1
   rotate_log
-  note "starting $BIN on 127.0.0.1:$PORT (root $SERVER_ROOT)"
+  note "starting $BIN on 127.0.0.1:$PORT (root $SERVER_ROOT${LISP_MCP_SERVER_ROOTS:+:$LISP_MCP_SERVER_ROOTS})"
   local orphan=()
   [[ -n "${LISP_MCP_ORPHAN_TIMEOUT:-}" ]] && orphan=(--orphan-timeout "$LISP_MCP_ORPHAN_TIMEOUT")
   local cmd=("$BIN")
   [[ "$SOURCE" == checkout ]] && cmd=("$HERE/lisp-mcp.sh")   # loads the checkouts on each start
-  nohup "${cmd[@]}" --transport http --host 127.0.0.1 --port "$PORT" --root "$SERVER_ROOT" \
+  nohup "${cmd[@]}" --transport http --host 127.0.0.1 --port "$PORT" "${ROOT_ARGS[@]}" \
         --token-file "$S_TOKEN" --log "$S_LOG" "${orphan[@]+"${orphan[@]}"}" </dev/null >>"$S_LOG" 2>&1 &
   echo $! >"$S_PID"; echo "$PORT" >"$S_PORT"; echo "$VERSION" >"$S_VER"
   wait_up "$START_TIMEOUT" && return 0
@@ -278,7 +282,7 @@ server_stop() {
 server_status() {
   if server_up; then
     echo "lisp-mcp $(running_version): up on http://127.0.0.1:$PORT/ (/mcp, /code, /image), pid $(cat "$S_PID" 2>/dev/null || echo '?')"
-    echo "  log $S_LOG; token $S_TOKEN; root $SERVER_ROOT"
+    echo "  log $S_LOG; token $S_TOKEN; root $SERVER_ROOT${LISP_MCP_SERVER_ROOTS:+:$LISP_MCP_SERVER_ROOTS}"
     version_note
   else
     echo "lisp-mcp: down on port $PORT$(pid_alive && echo " (pid $(cat "$S_PID") alive, not answering)")"

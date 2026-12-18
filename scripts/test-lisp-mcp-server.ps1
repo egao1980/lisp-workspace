@@ -1,0 +1,108 @@
+#!/usr/bin/env pwsh
+#Requires -Version 7.5
+# Tests for `lisp-mcp.ps1 server …` (one shared HTTP server, lisp-mcp#118). PowerShell version
+# of test-lisp-mcp-server.sh, for Windows; change the two together.
+# A fake server (pwsh, answers every request with "lisp-mcp <version>") stands in for lisp-mcp,
+# under a temporary state directory and a free port, so no Lisp starts and the real
+# ~/.local/state/lisp-mcp is never touched.
+#
+#   pwsh scripts/test-lisp-mcp-server.ps1
+#
+# Checks: three starts at once start one server; status; headers JSON (token, root); a stale
+# pid file; a version newer than the running server is told, not acted on; stop; the token is
+# readable by its owner only.
+
+$ErrorActionPreference = 'Stop'
+$L = Join-Path $PSScriptRoot 'lisp-mcp.ps1'
+$Pwsh = (Get-Process -Id $PID).Path
+$T = Join-Path ([IO.Path]::GetTempPath()) "lisp-mcp-server.$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
+$null = New-Item -ItemType Directory -Path $T, "$T/project"
+
+$probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $probe.Start()
+$Port = $probe.LocalEndpoint.Port; $probe.Stop()
+
+$env:LISP_MCP_STATE_DIR = "$T/state"; $env:LISP_MCP_PORT = "$Port"; $env:LISP_MCP_VERSION = '9.9.9'
+$env:LISP_MCP_START_TIMEOUT = '20'; $env:LISP_MCP_ROOT = "$T/project"; $env:LISP_MCP_SOURCE = $null
+$env:LISP_MCP_SERVER_ROOTS = "$T\x1;$T\x2"
+$env:FAKE_VERSION = '9.9.9'; $env:FAKE_PORT = "$Port"; $env:FAKE_STARTS = "$T/starts"
+
+# The fake: records each start, then answers every request with its version. A .cmd shim, so
+# it starts the way an executable does (ShellExecute).
+[IO.File]::WriteAllText("$T/fake.ps1", @'
+Add-Content -LiteralPath $env:FAKE_STARTS -Value "start $($args -join ' ')"
+if ($env:FAKE_CRASH) { [Console]::Error.WriteLine('fake: cannot open the log'); exit 1 }
+Start-Sleep -Milliseconds 500   # a real start takes a moment: the racers must wait, not start more
+$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, [int]$env:FAKE_PORT); $l.Start()
+while ($true) {
+  $c = $l.AcceptTcpClient(); $s = $c.GetStream(); $r = [IO.StreamReader]::new($s)
+  while ($r.ReadLine()) { }
+  $b = [Text.Encoding]::ASCII.GetBytes("HTTP/1.0 200 OK`r`nContent-Type: text/plain`r`nConnection: close`r`n`r`nlisp-mcp $env:FAKE_VERSION`n")
+  $s.Write($b, 0, $b.Length); $s.Flush(); $c.Close()
+}
+'@)
+[IO.File]::WriteAllText("$T/fake-lisp-mcp.cmd", "@`"$Pwsh`" -NoProfile -NonInteractive -File `"$T\fake.ps1`" %*`r`n")
+$env:LISP_MCP_BIN = "$T\fake-lisp-mcp.cmd"
+
+$fails = 0
+function Check([string]$Description, [scriptblock]$Test) {
+  $ok = try { [bool](& $Test) } catch { $false }
+  if ($ok) { "ok   $Description" } else { "FAIL $Description (starts: $(Get-Starts))"; $script:fails++ }
+}
+function Invoke-L { $out = & $Pwsh -NoProfile -NonInteractive -File $L @args 2>&1; [pscustomobject]@{ Out = ($out -join "`n"); Code = $LASTEXITCODE } }
+function Get-Starts { if (Test-Path -LiteralPath "$T/starts") { @(Get-Content -LiteralPath "$T/starts").Count } else { 0 } }
+
+try {
+  # three at once
+  $jobs = 1..3 | ForEach-Object { Start-ThreadJob -ScriptBlock { & $using:Pwsh -NoProfile -NonInteractive -File $using:L server start *> $null; $LASTEXITCODE } }
+  $codes = @($jobs | Wait-Job | Receive-Job)
+  Check 'three starts at once all succeed' { @($codes | Where-Object { $_ -eq 0 }).Count -eq 3 }
+  Check 'three starts at once start one server' { (Get-Starts) -eq 1 }
+  Check 'the server gets --transport http, the port and the token file' {
+    (Get-Content -LiteralPath "$T/starts" -Raw).Contains("--transport http --host 127.0.0.1 --port $Port --root ") -and
+    (Get-Content -LiteralPath "$T/starts" -Raw).Contains("--token-file $T\state\token --log $T\state\server.log") }
+  Check 'LISP_MCP_SERVER_ROOTS: one --root each, after the first' { (Get-Content -LiteralPath "$T/starts" -Raw).Contains("--root $T\x1 --root $T\x2 --token-file") }
+  Check 'token is readable by its owner only' {
+    $acl = Get-Acl -LiteralPath "$T/state/token"
+    $acl.AreAccessRulesProtected -and @($acl.Access).Count -eq 1 -and
+    $acl.Access[0].IdentityReference.Translate([Security.Principal.SecurityIdentifier]) -eq [Security.Principal.WindowsIdentity]::GetCurrent().User }
+  Check 'token is 64 hex digits' { (Get-Content -LiteralPath "$T/state/token" -TotalCount 1) -cmatch '^[0-9a-f]{64}$' }
+  Check 'status says up' { (Invoke-L server status).Out.Contains('lisp-mcp 9.9.9: up') }
+  Check 'start again: no second server' { (Invoke-L server start).Code -eq 0 -and (Get-Starts) -eq 1 }
+
+  $h = (Invoke-L server headers).Out | ConvertFrom-Json
+  Check 'headers: bearer token' { $h.Authorization -ceq "Bearer $(Get-Content -LiteralPath "$T/state/token" -TotalCount 1)" }
+  Check 'headers: the project root' { $h.'Lisp-Mcp-Root' -ceq "$T/project" }
+  Check 'url' { (Invoke-L server url).Out -ceq "http://127.0.0.1:$Port/mcp" }
+
+  # a newer launcher is told, the server is left alone
+  $env:LISP_MCP_VERSION = '10.0.0'
+  Check 'a newer launcher version is reported' { (Invoke-L server status).Out.Contains('the server runs 9.9.9; this launcher has 10.0.0') }
+  $env:LISP_MCP_VERSION = '9.9.9'
+  Check 'and nothing was started or stopped' { (Get-Starts) -eq 1 -and (Invoke-L server status).Code -eq 0 }
+
+  # stop, then a stale pid file
+  Check 'stop' { (Invoke-L server stop).Out.Contains('stopped') }
+  Check 'status after stop says down' { (Invoke-L server status).Code -ne 0 }
+  Check 'the fake is gone (stop ends the process tree)' { -not (Get-Process pwsh -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*$T*fake.ps1*" }) }
+  Start-Sleep -Milliseconds 500
+  [IO.File]::WriteAllText("$T/state/server.pid", "999999`n")
+  Check 'a stale pid file is replaced on start' { (Invoke-L server start).Code -eq 0 -and (Get-Starts) -eq 2 }
+  Check 'headers while up print only JSON' { (Invoke-L server headers).Out.StartsWith('{') }
+  $null = Invoke-L server stop
+
+  # headers when down: start in the background, JSON at once
+  Check 'headers when down start it' { $o = Invoke-L server headers; $o.Out.StartsWith('{') -and $(Start-Sleep 1; (Invoke-L server status).Code -eq 0) }
+  $null = Invoke-L server stop
+  # a server that dies at start: its stderr is in the log, start fails
+  $env:FAKE_CRASH = '1'; $env:LISP_MCP_START_TIMEOUT = '3'
+  Check 'a crash at start fails the start' { (Invoke-L server start).Code -ne 0 }
+  Check 'and its stderr is in server.out' { (Get-Content -LiteralPath "$T/state/server.out" -Raw).Contains('fake: cannot open the log') }
+  $env:FAKE_CRASH = $null; $env:LISP_MCP_START_TIMEOUT = '20'
+} finally {
+  if (Test-Path -LiteralPath "$T/state/server.pid") { try { [Diagnostics.Process]::GetProcessById([int](Get-Content -LiteralPath "$T/state/server.pid")).Kill($true) } catch { } }
+  Get-Process pwsh -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*$T*" } | ForEach-Object { try { $_.Kill($true) } catch { } }
+  Remove-Item -Recurse -Force -LiteralPath $T -ErrorAction SilentlyContinue
+}
+
+''
+if ($fails -eq 0) { 'all passed' } else { "$fails failed"; exit 1 }

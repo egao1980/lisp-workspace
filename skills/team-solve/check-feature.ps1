@@ -74,13 +74,30 @@ $env:TEAM_SOLVE_TEST_SYSTEM = $testSystem
 # (roswell's -Q turns it on).
 # TEAM_SOLVE_RUNNER=lisp forces the fallback.
 $runner = if ($env:TEAM_SOLVE_RUNNER) { $env:TEAM_SOLVE_RUNNER } else { 'auto' }
-if ($runner -ceq 'auto') { $runner = if (Get-Command cl-repo -ErrorAction SilentlyContinue) { 'cl-repo' } else { 'lisp' } }
+function Get-ClRepo {   # how to run cl-repo: @(program, args…), or $null
+  # On Windows the client's install.sh leaves ~/.local/bin/cl-repo, a sh script with no extension:
+  # `& cl-repo` runs nothing and leaves $LASTEXITCODE as it was. Run that script with Git Bash.
+  $c = Get-Command cl-repo -ErrorAction SilentlyContinue | Select-Object -First 1   # what `& cl-repo` resolves to
+  if (-not $c) { return $null }
+  if ($c.CommandType -notin 'Application', 'ExternalScript') { return $null }
+  if (-not $IsWindows -or $c.CommandType -eq 'ExternalScript') { return , @($c.Source) }   # a cl-repo.ps1 runs as it is
+  $ext = [IO.Path]::GetExtension($c.Source)
+  if ($ext -and ($env:PATHEXT -split ';') -contains $ext) { return , @($c.Source) }
+  $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  $bash = if ($git) { Join-Path (Split-Path (Split-Path $git.Source)) 'bin\bash.exe' }
+  if ($bash -and (Test-Path -LiteralPath $bash -PathType Leaf)) { return , @($bash, $c.Source) }
+  $null
+}
+$clRepo = Get-ClRepo
+if ($runner -ceq 'auto') { $runner = if ($clRepo) { 'cl-repo' } else { 'lisp' } }
 
-$global:LASTEXITCODE = 0
+$global:LASTEXITCODE = 1   # a command that runs nothing must not pass
 switch -CaseSensitive ($runner) {
   'cl-repo' {
+    if (-not $clRepo) { [Console]::Error.WriteLine('FAIL: TEAM_SOLVE_RUNNER=cl-repo, but no runnable cl-repo (on Windows its sh launcher needs Git Bash)'); exit 1 }
     Push-Location -LiteralPath $repo
-    try { & cl-repo test --system $system } finally { Pop-Location }
+    $rest = @($clRepo | Select-Object -Skip 1)
+    try { & $clRepo[0] @rest test --system $system } finally { Pop-Location }
   }
   'lisp' {
     $runTest = Join-Path $root 'run-test.lisp'

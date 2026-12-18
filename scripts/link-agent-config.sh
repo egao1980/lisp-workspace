@@ -11,7 +11,8 @@
 #   AGENTS.md -> .lisp-workspace/AGENTS.md   (only when ROOT has no own file)
 #   .claude/skills/<name>, .claude/rules/<name>.md   (Claude Code)
 #   .cursor/skills/<name>, .cursor/rules/<name>.mdc  (Cursor)
-#   .mcp.json, .cursor/mcp.json -> mcp/*.mcp.json    (lisp-mcp server)
+#   .mcp.json, .cursor/mcp.json -> mcp/*.mcp.json    (lisp-mcp server; LISP_MCP_MODE=shared or a
+#                                                     .lisp-mcp-mode file "shared": the one HTTP server)
 # Shared entries are linked first, then the root's: a root skill or rule with
 # the same name wins.
 #
@@ -109,8 +110,14 @@ done
 link_skills .cursor/skills ../..
 link_rules .cursor/rules ../.. mdc
 
-echo "==> MCP (.mcp.json, .cursor/mcp.json -> lisp-mcp)"
-link "${REL}/mcp/claude.mcp.json" .mcp.json
+# Claude Code: two stdio servers per session (default), or the one shared HTTP
+# server (lisp-mcp >= 0.22.0; `lisp-mcp.sh server`) when LISP_MCP_MODE=shared
+# or the root has a file .lisp-mcp-mode that says shared.
+MCP_MODE="${LISP_MCP_MODE:-$(head -1 .lisp-mcp-mode 2>/dev/null || true)}"
+CLAUDE_MCP=claude.mcp.json
+[[ "$MCP_MODE" == shared ]] && CLAUDE_MCP=claude.shared.mcp.json
+echo "==> MCP (.mcp.json -> ${CLAUDE_MCP}, .cursor/mcp.json -> lisp-mcp)"
+link "${REL}/mcp/${CLAUDE_MCP}" .mcp.json
 link "../${REL}/mcp/cursor.mcp.json" .cursor/mcp.json
 
 echo "==> Agent config linked into ${ROOT}"

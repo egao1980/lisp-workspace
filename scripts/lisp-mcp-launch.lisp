@@ -52,8 +52,8 @@
   '("swank" "slynk"
     ;; lisp-mcp >= 0.8.0: optional runtimes for repl-spawn (python, shell, node / page, powershell)
     "repl-backend-python" "repl-backend-shell" "repl-backend-cdp" "repl-backend-powershell"
-    ;; lisp-mcp/http (--transport http), loaded by the server when asked for,
-    ;; and the HTTP server that transport loads when it starts
+    ;; lisp-mcp/http (--transport http) and the HTTP server that transport
+    ;; starts; the build also loads lisp-mcp/http (lisp-mcp#118)
     "mcp-backend-streamable-http" "http-server-backend-hunchentoot")
   "Systems installed next to lisp-mcp in its private tree that the server does
 not load at start: repl-spawn images load swank / slynk with ASDF from this
@@ -140,6 +140,21 @@ name → version from this install) names, else the newest. lisp-mcp is VERSION.
       (:tree ,(namestring systems))
       :ignore-inherited-configuration)))
 
+(defun http-pins (systems version)
+  "(name :version V) for each versioned dependency of lisp-mcp/http in the
+installed lisp-mcp.asd under SYSTEMS. Installing lisp-mcp resolves its primary
+system only, and the install keeps what is already in the tree: without these
+the tree can hold an older http-server-protocol or secrets-protocol than
+lisp-mcp/http asks for (lisp-mcp#118)."
+  (let ((asd (merge-pathnames (format nil "lisp-mcp/~@[~A/~]lisp-mcp.asd" version) systems)))
+    (when (probe-file asd)
+      (asdf:load-asd asd)
+      (let ((http (asdf:find-system "lisp-mcp/http" nil)))
+        (when http
+          (loop for dep in (asdf:system-depends-on http)
+                when (and (consp dep) (eq (first dep) :version))
+                  collect (list (second dep) :version (third dep))))))))
+
 (defun install-from-oci ()
   "Step 1, in an image with the cl-repository client: install lisp-mcp and its
 closure into the private tree and write the source registry for it. lisp-mcp is
@@ -171,7 +186,11 @@ process (step 2, LOAD-FROM-REGISTRY)."
     ;; server's image has none of that, so everything goes into the private tree.
     (progv (list (find-symbol "*PROTECT-LOADED-SYSTEMS*" "CL-REPOSITORY-CLIENT/PROTECTED-SYSTEMS")) (list nil)
       (uiop:symbol-call :cl-repo :ensure-systems "lisp-mcp" :version version :default-source :oci
-                        :with *install-roots*))
+                        :with *install-roots*)
+      (let ((pins (http-pins systems version)))
+        (when pins
+          (uiop:symbol-call :cl-repo :ensure-systems "lisp-mcp" :version version :default-source :oci
+                            :with pins))))
     (loop repeat 5
           for outside = (progn
                           ;; the private tree first, so that only what it lacks is found in the client's
@@ -208,7 +227,11 @@ transport, their natives) then loads fresh from the same tree. → the registry 
         (systems (systems-directory))
         (version (env "LISP_MCP_VERSION")))
     (asdf:initialize-source-registry form)
-    (asdf:load-system "lisp-mcp")
+    (progn
+      (asdf:load-system "lisp-mcp")
+      ;; lisp-mcp#118: the one shared server runs --transport http; load it now, so
+      ;; a start (and the client's headersHelper waiting on it) does not compile it
+      (asdf:load-system "lisp-mcp/http"))
     (let ((source (asdf:system-source-directory "lisp-mcp")))
       (unless (uiop:subpathp source systems)
         (error "lisp-mcp was loaded from ~A, not from the OCI install" source)))

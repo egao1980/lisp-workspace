@@ -2,12 +2,21 @@
 name: roswell
 description: >-
   Roswell (`ros`): install SBCL/CCL, `ros run` / `ros install`, .ros scripts.
+  List installed Lisps with ros list installed on Windows, macOS and Linux.
   Use when debugging PATH / ~/.roswell or non-interactive debugger hangs.
 ---
 
 # Roswell
 
 Official docs: [roswell.github.io](https://roswell.github.io/), repo [roswell/roswell](https://github.com/roswell/roswell).
+
+## Which Lisps are installed?
+
+Run `ros list installed` in PowerShell or a Unix shell. A process tool takes executable `ros` and arguments `["list", "installed"]`. With a path in a PowerShell variable use `& $rosPath list installed`. Keep the two arguments separate.
+
+- For one implementation, use its exact name, e.g. `ros list installed sbcl-bin`.
+- Bare `ros list` can print a subcommand menu. `ros list versions` lists installable versions. `ros config` shows configuration. None is an inventory of installed implementations.
+- If the command fails, check `Get-Command ros` in PowerShell or `command -v ros` in a Unix shell, then `ros version` and `ros help list`. Report the error if it persists. Do not install or switch Lisps to answer an inventory question.
 
 ## Commands (essentials)
 
@@ -21,7 +30,6 @@ Official docs: [roswell.github.io](https://roswell.github.io/), repo [roswell/ro
 ## Integration
 
 - Roswell typically wires **Quicklisp** for library installs; this workspace often prefers **qlot** per project (`qlot exec ros …`).
-- **`ros list`** / **`ros config`** — inspect what is installed.
 
 ## Interactive debugger (CRITICAL for agents)
 

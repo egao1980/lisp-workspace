@@ -28,7 +28,7 @@ The run needs a test system that already fails for the slice. When there is none
 
 - One contract author: a fresh agent, or you before you seal. Never the solver.
 - It adds the capability-brief section (API, conditions and restarts, locked decisions), the failing Rove tests under `tests/`, and `.team-solve/task.md`.
-- It runs the tests once and checks each one fails for the right reason (the missing feature, and not a typo, a wrong helper or a test no implementation could pass).
+- Before sealing, run the new cases in the live image. Evaluate each expected value independently, confirm public symbol resolution and check the actual failure for each case. Follow **cl-unit-testing** for fixture checks. A suite-level failure alone is insufficient. Correct invalid fixtures before sealing.
 - It commits the tests and the brief. Then the run starts at seal.
 
 ## Contract

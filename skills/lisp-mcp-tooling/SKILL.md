@@ -8,7 +8,11 @@ description: >-
 
 # lisp-mcp
 
-**Discover and read Lisp through lisp-code.** In your client’s tool catalog, find the `lisp-code` and `lisp-image` servers by name. OpenCode Code Mode exposes these as namespaces. Use its search to discover the exact operations. Use `source-find-definitions` or `source-find-references` for symbols and `source-read` for a form. Keep generic content searches off `.lisp` and `.asd`, even before the first edit.
+**First source lookup.** Use `source-find-definitions` or `source-find-references` for symbols, `source-outline` for an unknown file and `source-read` with a locator for a form. Generic reads and content searches must exclude `.lisp` and `.asd` from the start. A denied read is not evidence that a directory is missing. Stop that operation and report the denial. Do not probe config files or retry it via a shell.
+
+**OpenCode v2.** If the tool list includes `lisp-code_source-read`, call it directly. The matching editor is `lisp-code_edit` and the live tools include `lisp-image_repl-spawn`, `lisp-image_repl-eval` and `lisp-image_repl-compile`. If only namespaces appear, use Code Mode's `execute`. Look up just the operation you need, e.g. `return search({namespace: "lisp-code", query: "source-read"})`. Follow the returned signature, e.g. `return await tools["lisp-code"]["source-read"]({path: "src/api.lisp", locator: "defun parse"})`. Avoid dumping the entire catalog.
+
+When embedding Lisp in JavaScript, check the string the tool will receive. For literal backslashes a raw template string preserves Lisp spelling. Backticks and interpolation still have JavaScript meaning. On a reader error, isolate the smallest failing form and fix quoting or balance before resubmitting a batch.
 
 **Edit Lisp only through lisp-mcp.** When `lisp-code` is connected, write `.lisp` / `.asd` with the `edit` tool (op `new-file` for new files). Know the form? Edit it by locator (`defun foo`) with no outline/read first; several changes go in one `edit` call as a list of ops; `expected_hash` only if you already have one. A miss lists close matches, a stale hash shows the current form + new hash: retry from that. `source-outline` only when you don't know the names. Never Edit/Write/MultiEdit, `sed` or heredocs on them; a PreToolUse hook denies the built-ins. In Claude Code the tools are deferred: load them first with one ToolSearch `select:` (the session-start hint prints the full string). Subagent briefs that touch Lisp repeat this. Rule **lisp-mcp-edit**.
 

@@ -39,7 +39,14 @@ Related: skill **[rove](../rove/SKILL.md)** (short alias) · design [cl-stack/do
 
 Check the result: `rove:run` returns NIL on failure and does not signal, so a bare `(symbol-call :rove :run c)` lets `asdf:test-system`, `cl-repo test` and CI pass with failing tests.
 
-Run: `(asdf:test-system :my-lib)` or `qlot exec ros -e '(asdf:test-system :my-lib)'`.
+During development, load the test system once in the named live image and use `repl-run-tests`. After an edit, `repl-compile` the affected forms and rerun the focused case on that connection. Reserve a clean ASDF test operation for the final check.
+
+## Check the fixture before blaming the feature
+
+- Evaluate expected values independently in the REPL. Common Lisp reads `"\n"` as the letter n. Use `(string #\Newline)` for LF and `(coerce (list #\Return #\Newline) 'string)` for CRLF. For a numeric character code use `(string (code-char #x41))` when supported. `(string 65)` is a type error.
+- Check boundary inputs by length and character codes. For example, padding two digits with five zeros gives seven digits, outside a six-digit limit.
+- Inspect or invoke restarts inside the active `handler-bind` handler, before unwinding. Check the result separately.
+- A generic ASDF failure, undefined test helper, reader error or unintended package-local symbol does not demonstrate the missing behavior. Confirm the failing assertion and run an existing passing case alongside it.
 
 ## Rove basics
 
@@ -110,7 +117,7 @@ Bump the import SHA when the fork tip moves.
 ## CI / agent checks
 
 - After substantive edits: run the project’s test system (ASDF `test-op` or `scripts/ci-test.lisp`).
-- cl-mcp: `/load-and-test` or `run-tests` when the MCP server is available.
+- For a stopped test use **lisp-live-repair**. Inspect the active condition or Rove failure before rerunning.
 - Long compiles: log to a temp file; only tail on failure (always-on rule).
 
 ## Anti-patterns

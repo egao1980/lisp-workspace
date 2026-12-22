@@ -13,7 +13,8 @@ alwaysApply: false
 
 `.lisp` / `.asd` are read and written through the `lisp-code` MCP server. Full skill: **lisp-mcp-tooling**.
 
-- **Load first.** The tools are deferred in Claude Code: one ToolSearch call, `select:mcp__lisp-code__source-outline,mcp__lisp-code__source-read,mcp__lisp-code__edit`.
+- **Discovery counts as a read.** Use `source-find-definitions` and `source-find-references` for symbols. File-name searches are fine. Exclude Lisp and ASDF files from generic content searches, including recursive grep over a mixed directory.
+- **Load first.** Discover `lisp-code` through your client's tool catalog. In Claude Code use one ToolSearch call, `select:mcp__lisp-code__source-find-definitions,mcp__lisp-code__source-find-references,mcp__lisp-code__source-outline,mcp__lisp-code__source-read,mcp__lisp-code__edit`.
 - **Edit directly.** Know the form? Call `edit` with an op and a pattern locator (`(defun foo ___)`, `(defmethod m ((c circle)) ___)`). No outline or read first.
 - **Patterns** reach subforms: `_` one form, `__` one or more, `___` any. `(defun foo ___ (:deep (:target (let ___))))`, `(:in (defun foo ___) (:nth 2 (setf x _)))`, `(:near 120 (log _))`, `(defun f (:args) (:target (:body)))` with `where: last`; a definition inside a wrapper macro is found as is. Results print patterns: copy them (outline, misses, find-*, edit lines). `defun foo` and `path:`/`line:` still work as shorthand.
 - **One call, several ops.** Several changes (in one file or several) go in one `edit` call: `edits` is a list of `{op, …}` run in order, each on the text the ones before left. One failure writes nothing; the error names the item (`edits[2]`).

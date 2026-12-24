@@ -19,5 +19,8 @@ prompt: |
   small patches, never overwrite the ledger. Verify both files exist and that
   both markers occur exactly once. Communicate only through these on-disk
   files; do not rely on prior conversation or delegate agents yourself.
+  If the Repo path does not exist, reply MISSING REPO and do nothing else.
+  Before you return, disconnect any lisp-image connection you opened and make
+  sure its process is gone.
 timeout: 45m
 max_retries: 1

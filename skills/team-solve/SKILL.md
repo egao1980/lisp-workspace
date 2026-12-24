@@ -29,7 +29,9 @@ The run needs a test system that already fails for the slice. When there is none
 - One contract author: a fresh agent, or you before you seal. Never the solver.
 - It adds the capability-brief section (API, conditions and restarts, locked decisions), the failing Rove tests under `tests/`, and `.team-solve/task.md`.
 - Before sealing, run the new cases in the live image. Evaluate each expected value independently, confirm public symbol resolution and check the actual failure for each case. Follow **cl-unit-testing** for fixture checks. A suite-level failure alone is insufficient. Correct invalid fixtures before sealing.
-- It commits the tests and the brief. Then the run starts at seal.
+- It may load a throwaway prototype into the live image, only to prove every expected value is reachable. The prototype never lands in `src/` or in a commit.
+- Test-shape trap: SBCL may delete a call whose result is unused, so `(signals (prin1-to-string x))` can see no condition. Write the form so the call cannot be dropped, e.g. `(signals (setf *sink* (prin1-to-string x)))` with a special `*sink*`.
+- It commits the tests, the brief and `.team-solve/task.md` with its frontmatter (`system`, `test-system`, `brief`; see Contract). The seal refuses without task.md. Then the run starts at seal.
 
 ## Contract
 
@@ -45,11 +47,15 @@ brief: ../cl-stack/docs/capabilities/cli.md
 
 `system` is what `asdf:test-system` runs. `test-system` must already exist. `brief` is optional and read-only. The body is the slice to implement. Locked decisions in the brief stay locked.
 
-`tests/` is the spec. Solver and repair do not edit `tests/`, `task.md`, or the brief. They do not delete or skip assertions. Ledger files stay in `.team-solve/` and are not committed.
+`tests/` is the spec. Solver and repair do not edit `tests/`, `task.md`, or the brief. They do not delete or skip assertions. Ledger files stay in `.team-solve/` and are not committed; task.md is the one committed file there.
 
 ## Coordinator
 
-Dispatch and run seal, test, and verify. Do not plan, ideate, implement, review, or repair. Do not edit Lisp, `tests/`, `task.md`, or the brief. One exception: when a run proves a sealed test impossible to pass (it contradicts the brief, the published stack or another sealed test), and the user agrees, fix it in its own test-only commit, never weakening or deleting an assertion, disclose it in the commit and PR, re-seal, and run test, review, repair and verify again.
+Dispatch and run seal, test, and verify. Do not plan, ideate, implement, review, or repair. Do not edit Lisp, `tests/`, `task.md`, or the brief. One exception: a run proves a sealed test impossible to pass (it contradicts the brief, the published stack or another sealed test).
+
+- Shape-only fix (wrong call shape or helper, a typo, an input that is itself invalid; what the test expects stays the same): the coordinator may approve it.
+- A change to what a test expects (an expected value, a dropped or weakened assertion): the user decides.
+- Either way: its own test-only commit, disclosed in the commit and the PR, re-seal, and run test, review, repair and verify again.
 
 Refuse to start unless `.team-solve/task.md` has `system` and `test-system`, and the checkout root has the `.asd`. Refuse if any of these already exist: `.team-solve/plan.md`, `notes.md`, `review.md`, `contract.sha256`, `test-output.log`, `test-status.txt`, `final-test-output.log`.
 
@@ -70,7 +76,7 @@ Paths in the prompt are relative to the repo root.
 Workspace skills, read before editing Lisp: <workspace>/.lisp-workspace/skills/asdf/SKILL.md, cl-unit-testing/SKILL.md, cl-stack-conditions/SKILL.md, cl-repository-ci/SKILL.md
 ```
 
-No hints and no earlier replies. Workers must not spawn agents. `ideate-a` and `ideate-b` go out together, in one message, after `plan`.
+No hints and no earlier replies. Workers must not spawn agents. Each agent step's prompt ends with two duties: a Repo path that does not exist gets the reply MISSING REPO and nothing else; before returning, the agent disconnects any lisp-image connection it opened and makes sure that process is gone. `ideate-a` and `ideate-b` go out together, in one message, after `plan`.
 
 `max_retries: 1` is one re-dispatch of that step when its files are missing. It is not a second repair.
 
@@ -112,8 +118,18 @@ exit "$result"
 
 A model saying done is not success. `verify` exit 0 is success. A contract hash mismatch fails the run before Lisp starts.
 
+Ship: before removing the run's worktree, kill any Lisp image still running in it (a process whose cwd is inside the worktree), then remove it.
+
+```bash
+for p in $(pgrep -x sbcl); do
+  lsof -a -p "$p" -d cwd -Fn 2>/dev/null | grep -q "^n$WORKTREE" && kill "$p"
+done
+```
+
 ## Checker
 
 `bash .lisp-workspace/skills/team-solve/test-checker.sh` from the workspace root. The fixture is a one-variable system, not a stack feature.
 
 The verdict runs `cl-repo test --system <system>` in the repo root when `cl-repo` is on PATH, so dependencies come from GHCR. Without the client it falls back to `run-test.lisp` under `ros +Q` (no Quicklisp; `-Q` turns it on). `TEAM_SOLVE_RUNNER=lisp` forces the fallback; the self-test passes with either runner.
+
+Verdict on another Lisp: `CL_REPOSITORY_LISP=<impl> bash "$CHECK"` (e.g. `ccl-bin/1.14`). `cl-repo test` reads that variable; the `ros +Q` fallback does not, so it needs the cl-repo runner.

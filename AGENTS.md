@@ -10,7 +10,7 @@ This repository is public and shared: it holds what helps any Common Lisp or cl-
 
 - **Skills:** `.lisp-workspace/skills/<name>/SKILL.md` ([Agent Skills](https://agentskills.io/) format) — read the matching skill **before** specialized work. Personal skills (`~/.claude/skills/`, `~/.cursor/skills/`) apply across repos — do not duplicate here unless overriding. Mid-task fix → `skills/<name>/STAGED.md` (`/review-skill-improvements`). Index: [skills/README.md](skills/README.md).
 - **Rules:** `.lisp-workspace/rules/<name>.md` — path-scoped (`*.asd`, `*.lisp`). Agents without rule support: read the matching rule before editing those files.
-- **User-invoked skills:** `/review-skill-improvements`. `/team-solve` too, but that skill also runs without being asked (see Always).
+- **User-invoked skills:** `/review-skill-improvements`, `/focus` (one project until done). `/team-solve` too, but that skill also runs without being asked (see Always).
 - **Tests:** new tests = **Rove** ([`egao1980/rove`](https://github.com/egao1980/rove) for `deftest-parametrize`) unless the repo already picked a runner. Skill **cl-unit-testing**.
 - **Errors:** conditions + restarts ([CLHS 9](http://www.lispworks.com/documentation/HyperSpec/Body/09_.htm)). Skill **cl-stack-conditions**.
 - **Formal models:** `defspec` → Quint/TLA+ (skill **spec-dsl**), Quint + local TLC (**quint-modeling**), trace replay against impls (**spec-mbt-conformance**).

@@ -12,5 +12,8 @@ prompt: |
   and do not skip assertions. Append a concise repair explanation to notes.md.
   Do not start another repair round. The next strict command alone determines
   workflow success. Do not spawn agents or rely on chat history.
+  If the Repo path does not exist, reply MISSING REPO and do nothing else.
+  Before you return, disconnect any lisp-image connection you opened and make
+  sure its process is gone.
 timeout: 45m
 max_retries: 1

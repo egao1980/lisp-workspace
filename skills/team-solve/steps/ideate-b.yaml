@@ -18,5 +18,8 @@ prompt: |
   any .lisp, .asd, or tests/. Re-read and retry a minimal insertion if the
   shared ledger changed. Verify your proposal is on disk. Do not spawn other
   agents or rely on chat context.
+  If the Repo path does not exist, reply MISSING REPO and do nothing else.
+  Before you return, disconnect any lisp-image connection you opened and make
+  sure its process is gone.
 timeout: 45m
 max_retries: 1

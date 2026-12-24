@@ -29,13 +29,17 @@ Related: skill **[rove](../rove/SKILL.md)** (short alias) · design [cl-stack/do
 :in-order-to ((test-op (test-op "my-lib/tests")))
 
 (defsystem "my-lib/tests"
-  :depends-on ("my-lib" "rove")
+  :depends-on ("my-lib"
+               (:version "rove" "0.15.1")
+               (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :components ((:file "main"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
 ```
+
+Always write the Rove floor: a bare `"rove"` lets an old `cl-repo.lock` keep a Rove on which ABCL runs zero tests (below 0.15.1, [egao1980/rove#21](https://github.com/egao1980/rove/issues/21)) or `:rows` values are evaluated twice (below 0.11.1). [`rove-fixtures`](https://github.com/egao1980/rove-fixtures) gives named, reusable setup and teardown: use it, do not write private helpers.
 
 Check the result: `rove:run` returns NIL on failure and does not signal, so a bare `(symbol-call :rove :run c)` lets `asdf:test-system`, `cl-repo test` and CI pass with failing tests.
 

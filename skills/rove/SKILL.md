@@ -25,4 +25,4 @@ Stack pin (parametrize): [`egao1980/rove`](https://github.com/egao1980/rove) via
   (ok (= (+ a b) expected)))
 ```
 
-Run: `(asdf:test-system :my-lib)` with a `my-lib/tests` system that `:depends-on ("rove")` and `(unless (symbol-call :rove :run c) (error "tests failed for ~A" (component-name c)))` — `rove:run` returns NIL on failure without signalling, so always check it.
+Run: `(asdf:test-system :my-lib)` with a `my-lib/tests` system that `:depends-on ((:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))` and `(unless (symbol-call :rove :run c) (error "tests failed for ~A" (component-name c)))` — `rove:run` returns NIL on failure without signalling, so always check it.

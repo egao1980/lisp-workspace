@@ -107,6 +107,7 @@ Complexity is the main cost in a multi-repo stack: each extra layer is read, loa
 - A new tool, pattern or dependency needs a named problem it solves here that the current stack does not.
 - An idea "from another language" is adopted only when it fits Lisp's own means (conditions, CLOS, macros, the live image).
 - Say so when something is too complicated to follow; that is a finding, not a weakness.
+- How a parser is written (recursive descent, a generator) is the implementing backend's choice; the workspace has no preference.
 
 ## Owner rulings
 
@@ -118,4 +119,3 @@ Settled by the owner (2026-12-25):
 - Tests before code: sealed contract tests in team-solve stay as they are. Team-solve itself runs only when necessary (`skills/team-solve/SKILL.md`).
 - Logging and telemetry: wherever appropriate, through the stack protocols (Logging above).
 - Reuse vs repetition: macros are cheap in Lisp; a repeated usage pattern is extracted into its owning protocol, not repeated or kept as a private helper (Repetition above, `AGENTS.md` Own stack first).
-- Parsers: the workspace has no preferred parsing technique; each backend chooses (hand-written recursive descent, a generator, a library) as fits it. Own stack first still means a consumer uses the stack's parser for a format the stack already covers; that is about reuse, not technique.

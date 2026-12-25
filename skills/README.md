@@ -77,6 +77,7 @@ Entry shape:
 | [roswell](roswell/SKILL.md) | `ros` CLI, implementations |
 | [sbcl](sbcl/SKILL.md) | SBCL debugger / flags |
 | [shellcheck-configuration](shellcheck-configuration/SKILL.md) | Lint `install.sh` / CI shell |
+| [simplicity-review](simplicity-review/SKILL.md) | Needless-complexity review: evidence per finding, "do nothing" is valid |
 | [spec-dsl](spec-dsl/SKILL.md) | `defspec` → Quint/TLA+ (`spec-protocol` + `spec-backend-quint`) |
 | [spec-mbt-conformance](spec-mbt-conformance/SKILL.md) | Replay ITF traces against CLOS impls (`mbt-driver`) |
 | [team-solve](team-solve/SKILL.md) | Fresh-agent ledger for a cl-stack feature; ASDF test-op is the verdict |

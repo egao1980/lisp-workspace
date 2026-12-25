@@ -28,7 +28,7 @@
 $Here = $PSScriptRoot
 $Workspace = (Resolve-Path (Join-Path $Here '../..')).ProviderPath
 $UserHome = if ($env:HOME) { $env:HOME } else { $HOME }
-$Version = if ($env:LISP_MCP_VERSION) { $env:LISP_MCP_VERSION } else { '0.25.0' }
+$Version = if ($env:LISP_MCP_VERSION) { $env:LISP_MCP_VERSION } else { '0.28.0' }
 $Cache = Join-Path $(if ($env:XDG_CACHE_HOME) { $env:XDG_CACHE_HOME } else { Join-Path $UserHome '.cache' }) 'lisp-mcp'
 $ExeSuffix = if ($IsWindows) { '.exe' } else { '' }
 $Bin = if ($env:LISP_MCP_BIN) { $env:LISP_MCP_BIN } else { Join-Path $Cache "lisp-mcp-$Version$ExeSuffix" }

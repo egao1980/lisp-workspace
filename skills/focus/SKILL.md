@@ -19,7 +19,7 @@ Keep one lane on one project until its scoped work is shipped or only verified b
 - `$focus plan all` groups open issues by owner repo across tracks. Show the suggested order of projects, total and eligible counts, exclusions, and dependencies. Expand the first project into ordered groups of issue links with a testable result per group. Show a compact map of the remaining projects. Count each issue once, including cross-project blockers in their own repo.
 - `$focus <repo>` executes that project's plan. A named list runs serially in the user's order. `$focus all` runs the agreed project order, one project to completion at a time. Never expand a single-project request into an all-project run.
 - `$focus resume` reconstructs the last authorized focus, mode and return path from the conversation and live GitHub state. If only a plan was requested, stay read-only. With no identifiable target or execution request, give a read-only project recommendation.
-- Focus is one lane: one project, one claim at a time, no parallel lanes. A required team-solve run (fresh agents per step) is allowed inside it; it works the claimed item and returns to the same project.
+- Focus is one lane: one project, one claim at a time, no parallel lanes. A team-solve run (fresh agents per step), when the work needs one, is allowed inside it; it works the claimed item and returns to the same project.
 
 ## Read the issues
 

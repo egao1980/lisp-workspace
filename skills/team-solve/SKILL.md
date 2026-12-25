@@ -1,11 +1,12 @@
 ---
 name: team-solve
 description: >-
-  Required, without being asked, for a new cl-stack protocol or backend and for
-  any underspecified feature (the issue leaves the API or the acceptance tests
-  open). Also for a feature whose contract is a capability brief plus an ASDF
-  test-op, or when the user runs /team-solve. Contract first, then fresh agents,
-  an on-disk ledger, and check-feature.sh is the verdict.
+  Use only when necessary: work complex enough that a sealed contract and
+  independent agents pay for themselves (typically a new cl-stack protocol or
+  backend), when planning complex work that weaker models will implement, or
+  when the user runs /team-solve. Not for small features (an export, a reader,
+  an option, one function). Contract first, then fresh agents, an on-disk
+  ledger, and check-feature.sh is the verdict.
 ---
 
 # team-solve
@@ -16,11 +17,10 @@ Not for Python contest problems, refactors with no failing test-op, or reviews.
 
 ## When
 
-- **Required**, on your own initiative: a new protocol or backend; a feature whose issue or request does not fix the API or the acceptance tests.
-- Optional: a feature with a settled API and tests that already fail for it.
-- Not needed: bug fixes, version bumps, docs.
+- **Only when necessary**: work complex enough that a sealed contract and independent agents pay for themselves (typically a new protocol or backend, or a large feature whose API is still open); or planning complex work that weaker models will implement.
+- Not needed: a feature of small scope (an export, a reader, an option, one function), even with an open API detail; the lane builds it directly, tests first, then code. Also bug fixes, version bumps, docs, and features with a settled API and existing tests.
 
-A subagent that is given such a feature is the coordinator for it. This is the one case where a worker lane spawns agents.
+A subagent that runs team-solve is the coordinator for it. This is the one case where a worker lane spawns agents.
 
 ## Contract first
 

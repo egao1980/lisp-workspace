@@ -118,9 +118,4 @@ Settled by the owner (2026-12-25):
 - Tests before code: sealed contract tests in team-solve stay as they are. Team-solve itself runs only when necessary (`skills/team-solve/SKILL.md`).
 - Logging and telemetry: wherever appropriate, through the stack protocols (Logging above).
 - Reuse vs repetition: macros are cheap in Lisp; a repeated usage pattern is extracted into its owning protocol, not repeated or kept as a private helper (Repetition above, `AGENTS.md` Own stack first).
-
-## Open tensions
-
-The owner has not ruled on this; until then the other file wins.
-
-- Parsers: the essay favours a hand-written recursive-descent parser; `AGENTS.md` sends parsing to stack libraries.
+- Parsers: the workspace has no preferred parsing technique; each backend chooses (hand-written recursive descent, a generator, a library) as fits it. Own stack first still means a consumer uses the stack's parser for a format the stack already covers; that is about reuse, not technique.

@@ -46,4 +46,4 @@ A finding with no named cost to a user or a maintainer (time lost, a bug it caus
 - Extract a form that occurs once, or into a private helper in a consumer when a protocol owns it.
 - Rewrite code whose reason you have not found.
 - Cut a feature a specification requires, or file "split too early" against a core component whose structure is known.
-- Contradict another rule; see "Owner rulings" and "Open tensions" in the rule, and on an open tension follow the other rule.
+- Contradict another rule; see "Owner rulings" in the rule.

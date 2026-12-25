@@ -28,6 +28,10 @@ Options:
 
 Environment:
   LISP_WORKSPACE, GITHUB_WORKSPACE_ORG (default: egao1980)
+  FIRST_PARTY_REPO_HOOK  a command run at the end with ORG/NAME and the repo URL
+                         (default: the workspace root's scripts/hooks/repo-created.ps1,
+                         when it exists). Empty: no hook. A failing hook
+                         prints a warning; this script still succeeds.
 '@
 }
 
@@ -118,5 +122,21 @@ if (Invoke-Quiet gh repo view $slug) {
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 "Owning repo: https://github.com/$slug"
+
+# The workspace root's own hook (announce the repo, notify other agents): optional, never fatal.
+$defaultHook = Join-Path $WorkspaceRoot 'scripts/hooks/repo-created.ps1'
+if (-not (Test-Path -LiteralPath $defaultHook -PathType Leaf)) { $defaultHook = '' }
+$hook = if (Test-Path Env:FIRST_PARTY_REPO_HOOK) { $env:FIRST_PARTY_REPO_HOOK } else { $defaultHook }
+if ($hook) {
+  $global:LASTEXITCODE = 0; $hookOk = $true
+  try {
+    if ($hook.EndsWith('.ps1')) { & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File $hook $slug "https://github.com/$slug" }
+    else { & $hook $slug "https://github.com/$slug" }
+    $hookOk = $LASTEXITCODE -eq 0
+  } catch { $hookOk = $false }
+  if (-not $hookOk) { [Console]::Error.WriteLine("create-first-party-repo.ps1: warning: hook $hook failed (exit $LASTEXITCODE); the repo is created") }
+  $global:LASTEXITCODE = 0
+}
+
 "Next: gh workflow run publish-checkout.yml -R $slug"
 exit 0

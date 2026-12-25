@@ -142,9 +142,15 @@ $flavour = if ($Windows) { '.windows' } else { '' }
 # or the root has a file .lisp-mcp-mode that says shared.
 $mode = if ($env:LISP_MCP_MODE) { $env:LISP_MCP_MODE } elseif (Test-Path -LiteralPath '.lisp-mcp-mode' -PathType Leaf) { "$(@(Get-Content -LiteralPath '.lisp-mcp-mode' -TotalCount 1)[0])".Trim() } else { '' }
 $claudeMcp = if ($mode -ceq 'shared') { "claude.shared$flavour.mcp.json" } else { "claude$flavour.mcp.json" }
-"==> MCP (.mcp.json -> $claudeMcp, .cursor/mcp.json -> lisp-mcp$(if ($Windows) { ', Windows: lisp-mcp.ps1' }))"
-New-AgentLink "$Rel/mcp/$claudeMcp" '.mcp.json'
-New-AgentLink "../$Rel/mcp/cursor$flavour.mcp.json" '.cursor/mcp.json'
+# A root mcp/<same name> wins (it may list more servers next to lisp-mcp), as for skills and rules.
+function Get-McpTarget([string]$File, [string]$Prefix) {
+  if (Test-Path -LiteralPath (Join-Path 'mcp' $File) -PathType Leaf) { "${Prefix}mcp/$File" } else { "$Prefix$Rel/mcp/$File" }
+}
+$claudeTarget = Get-McpTarget $claudeMcp ''
+$cursorTarget = Get-McpTarget "cursor$flavour.mcp.json" '../'
+"==> MCP (.mcp.json -> $claudeTarget, .cursor/mcp.json -> lisp-mcp$(if ($Windows) { ', Windows: lisp-mcp.ps1' }))"
+New-AgentLink $claudeTarget '.mcp.json'
+New-AgentLink $cursorTarget '.cursor/mcp.json'
 
 "==> Agent config linked into $Root"
 exit 0

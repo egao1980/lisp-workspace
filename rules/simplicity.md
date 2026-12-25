@@ -66,7 +66,7 @@ Complexity is the main cost in a multi-repo stack: each extra layer is read, loa
 
 - Refactor in small steps; the system loads and its tests pass after each commit.
 - A large refactor is split into a series of PRs, each one shippable alone.
-- A refactor that adds abstraction to "clean up" passes the second-user test above first.
+- A refactor that extracts a repeated pattern follows Repetition above (into the owning protocol, copies named); one that adds abstraction with a single user waits.
 
 ## Chesterton's fence
 
@@ -102,12 +102,15 @@ Complexity is the main cost in a multi-repo stack: each extra layer is read, loa
 - Complex cases get a lower layer (more keywords, a generic function to specialise, restarts) under the simple one, not more switches on it.
 - Errors are conditions with restarts the caller can use; do not make the simple case handle a status value.
 
+## Parsing
+
+- How a parser is written (recursive descent, a generator) is the implementing backend's choice; the workspace has no preference.
+
 ## Fads
 
 - A new tool, pattern or dependency needs a named problem it solves here that the current stack does not.
 - An idea "from another language" is adopted only when it fits Lisp's own means (conditions, CLOS, macros, the live image).
 - Say so when something is too complicated to follow; that is a finding, not a weakness.
-- How a parser is written (recursive descent, a generator) is the implementing backend's choice; the workspace has no preference.
 
 ## Owner rulings
 

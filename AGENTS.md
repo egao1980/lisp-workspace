@@ -21,7 +21,7 @@ This repository is public and shared: it holds what helps any Common Lisp or cl-
 
 ## Always
 
-- Types when they clarify (`declaim` / `declare` / `check-type`). Macros for real DSLs only. Match each subproject’s naming, ASDF, formatting, qlot — no alien style.
+- Types when they clarify (`declaim` / `declare` / `check-type`). Macros for real DSLs and repeated patterns, not one-offs; a repeated usage pattern goes into its owning protocol. Match each subproject’s naming, ASDF, formatting, qlot — no alien style.
 - **CFFI natives:** `load-foreign-library` at ASDF load (absolute preload). Consumers: `(asdf:load-system "…")` is enough — no `load-*` / `ensure-*`.
 - Undo with git, not recall.
 - **Lisp source: lisp-code only.** For `.lisp` and `.asd`, use the `lisp-code` MCP server from the first search. Use `source-find-*` to locate definitions and references, `source-outline` for structure, `source-read` for forms and `edit` for changes. A generic grep that returns source lines is a read. Keep generic searches off Lisp source. Batch several changes in one `edit` call. Repeat this in subagent briefs. Rule **lisp-mcp-edit**, skill **lisp-mcp-tooling**.

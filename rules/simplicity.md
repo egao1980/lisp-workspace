@@ -25,15 +25,16 @@ Complexity is the main cost in a multi-repo stack: each extra layer is read, loa
 - Core components whose structure is known (a protocol and its backends, a spec'd format) are split up front: a late split across repos is expensive.
 - Application code, and structure that is still unknown: split code (new package, ASDF system, generic function, protocol) only at a cut point, a narrow interface that hides real complexity behind it.
 - Outside that known structure, a new abstraction, macro, DSL or system split has a second real user. Name both callers; one caller plus "later" is not enough.
-- A macro exists only when a function cannot do the job (evaluation order, new binding forms, compile-time work, a real DSL).
+- Macros are cheap in Lisp: one is fine for a real repeated pattern or binding form, not for a one-off. Prefer a function when it does the same job with no loss.
 - A generic function has more than one method in sight, or a documented extension point a caller will specialise.
 - Wrappers that only rename or forward another call are not added.
 - When the structure is unknown, keep the code where it is and leave the cut for later; a late split is cheaper than a wrong one.
 
 ## Repetition and DRY
 
-- Two or three similar forms stay as they are when the shared version would need flags, keyword switches or a macro to cover the differences.
-- Merge duplicates once the copies change together in practice, not because they look alike.
+- A repeated usage pattern is extracted (function or macro) into the protocol that owns the thing being used, exported and tested there, not into a private helper in each consumer. Own stack first and "no private mini-implementations" stand.
+- The extracted form is simpler to read at the call site than the copies. One that needs flags or keyword switches to cover the differences is not.
+- Name the copies (files and functions) when you extract; forms that only look alike are not a pattern.
 
 ## Locality of behaviour
 
@@ -116,10 +117,10 @@ Settled by the owner (2026-12-25):
 - Rules as code: the logic family is for rules that need it (declarative, complex, spec-driven); small checks stay plain code. Goal: a logic engine fast enough to use directly (`rules/rules-and-logic.md`).
 - Tests before code: sealed contract tests in team-solve stay as they are. Team-solve itself runs only when necessary (`skills/team-solve/SKILL.md`).
 - Logging and telemetry: wherever appropriate, through the stack protocols (Logging above).
+- Reuse vs repetition: macros are cheap in Lisp; a repeated usage pattern is extracted into its owning protocol, not repeated or kept as a private helper (Repetition above, `AGENTS.md` Own stack first).
 
 ## Open tensions
 
-The owner has not ruled on these; until then the other file wins.
+The owner has not ruled on this; until then the other file wins.
 
-- Reuse vs repetition: no private mini-implementations of anything the stack has (`AGENTS.md`, Own stack first); the essay accepts some local repetition over a shared dependency (this file).
 - Parsers: the essay favours a hand-written recursive-descent parser; `AGENTS.md` sends parsing to stack libraries.

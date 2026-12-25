@@ -24,6 +24,10 @@ Options:
 
 Environment:
   LISP_WORKSPACE, GITHUB_WORKSPACE_ORG (default: egao1980)
+  FIRST_PARTY_REPO_HOOK  a command run at the end with ORG/NAME and the repo URL
+                         (default: the workspace root's scripts/hooks/repo-created.sh,
+                         when it is executable). Empty: no hook. A failing hook
+                         prints a warning; this script still succeeds.
 EOF
 }
 
@@ -133,4 +137,14 @@ fi
 "${SCRIPT_DIR}/add-cl-project.sh" --skip-clone --no-fork "$NAME"
 
 echo "Owning repo: https://github.com/${slug}"
+
+# The workspace root's own hook (announce the repo, notify other agents): optional, never fatal.
+default_hook="${WORKSPACE_ROOT}/scripts/hooks/repo-created.sh"
+[[ -x "$default_hook" ]] || default_hook=""
+hook="${FIRST_PARTY_REPO_HOOK-$default_hook}"
+if [[ -n "$hook" ]]; then
+  "$hook" "$slug" "https://github.com/${slug}" </dev/null ||
+    echo "create-first-party-repo.sh: warning: hook $hook failed (exit $?); the repo is created" >&2
+fi
+
 echo "Next: gh workflow run publish-checkout.yml -R ${slug}"

@@ -12,7 +12,8 @@
 #   .claude/skills/<name>, .claude/rules/<name>.md   (Claude Code)
 #   .cursor/skills/<name>, .cursor/rules/<name>.mdc  (Cursor)
 #   .mcp.json, .cursor/mcp.json -> mcp/*.mcp.json    (lisp-mcp server; LISP_MCP_MODE=shared or a
-#                                                     .lisp-mcp-mode file "shared": the one HTTP server)
+#                                                     .lisp-mcp-mode file "shared": the one HTTP server;
+#                                                     a root mcp/<same name> wins)
 # Shared entries are linked first, then the root's: a root skill or rule with
 # the same name wins.
 #
@@ -116,8 +117,12 @@ link_rules .cursor/rules ../.. mdc
 MCP_MODE="${LISP_MCP_MODE:-$(head -1 .lisp-mcp-mode 2>/dev/null || true)}"
 CLAUDE_MCP=claude.mcp.json
 [[ "$MCP_MODE" == shared ]] && CLAUDE_MCP=claude.shared.mcp.json
-echo "==> MCP (.mcp.json -> ${CLAUDE_MCP}, .cursor/mcp.json -> lisp-mcp)"
-link "${REL}/mcp/${CLAUDE_MCP}" .mcp.json
-link "../${REL}/mcp/cursor.mcp.json" .cursor/mcp.json
+# A root mcp/<same name> wins (it may list more servers next to lisp-mcp), as for skills and rules.
+mcp_target() { # mcp_target FILE PREFIX: the root's mcp/FILE when it has one, else the shared one
+  if [[ -f "mcp/$1" ]]; then echo "$2mcp/$1"; else echo "$2${REL}/mcp/$1"; fi
+}
+echo "==> MCP (.mcp.json -> $(mcp_target "${CLAUDE_MCP}" ""), .cursor/mcp.json -> $(mcp_target cursor.mcp.json ""))"
+link "$(mcp_target "${CLAUDE_MCP}" "")" .mcp.json
+link "$(mcp_target cursor.mcp.json ../)" .cursor/mcp.json
 
 echo "==> Agent config linked into ${ROOT}"

@@ -188,7 +188,7 @@ Shared source here, generated adapters at the workspace root. [`scripts/link-age
 | `skills/<name>/` (here, and the root's own `skills/`) | `.claude/skills/<name>` (per skill) | `.cursor/skills/<name>` (per skill) |
 | `rules/<name>.md` (here, and the root's own `rules/`) | `.claude/rules/<name>.md` | `.cursor/rules/<name>.mdc` |
 
-**Root overlay.** A workspace root may track its own `AGENTS.md`, `skills/` and `rules/` for what applies only to its owner. The script leaves a real root `AGENTS.md` alone and links the root's skills and rules after the shared ones, so a root entry with the same name wins. A root `AGENTS.md` should point at `.lisp-workspace/AGENTS.md`, and the root `CLAUDE.md` should import both (`@.lisp-workspace/CLAUDE.md`, then `@AGENTS.md`).
+**Root overlay.** A workspace root may track its own `AGENTS.md`, `skills/` and `rules/` for what applies only to its owner. The script leaves a real root `AGENTS.md` alone and links the root's skills and rules after the shared ones, so a root entry with the same name wins. A root `AGENTS.md` should point at `.lisp-workspace/AGENTS.md`, and the root `CLAUDE.md` should import both (`@.lisp-workspace/CLAUDE.md`, then `@AGENTS.md`). A root `mcp/<name>.mcp.json` with the name of a shared one (`claude.shared.mcp.json`, …) is linked instead of it, so a root can list its own MCP servers next to lisp-mcp (copy the lisp-mcp entries into it). A root `scripts/hooks/repo-created.sh` (`.ps1` on Windows), or the command in `FIRST_PARTY_REPO_HOOK`, runs after `create-first-party-repo` with `ORG/NAME URL`; a failure there is only a warning.
 
 Tracked at the workspace root, not generated: `CLAUDE.md`, `.claude/settings.json`, `.cursor/environment.json`.
 

@@ -52,9 +52,10 @@
   '("swank" "slynk"
     ;; lisp-mcp >= 0.8.0: optional runtimes for repl-spawn (python, shell, node / page, powershell)
     "repl-backend-python" "repl-backend-shell" "repl-backend-cdp" "repl-backend-powershell"
-    ;; lisp-mcp/http (--transport http) and the HTTP server that transport
-    ;; starts; the build also loads lisp-mcp/http (lisp-mcp#118)
-    "mcp-backend-streamable-http" "http-server-backend-hunchentoot")
+    ;; lisp-mcp/http (--transport http, lisp-mcp#118); the build also loads it.
+    ;; Its HTTP server (http-server-backend-async since lisp-mcp 0.27.0, #85)
+    ;; comes with lisp-mcp/http's own dependencies (HTTP-DEPENDENCIES)
+    "mcp-backend-streamable-http")
   "Systems installed next to lisp-mcp in its private tree that the server does
 not load at start: repl-spawn images load swank / slynk with ASDF from this
 tree, and the server looks the others up when a call or an option asks for one.")

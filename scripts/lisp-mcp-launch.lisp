@@ -140,20 +140,44 @@ name → version from this install) names, else the newest. lisp-mcp is VERSION.
       (:tree ,(namestring systems))
       :ignore-inherited-configuration)))
 
-(defun http-pins (systems version)
-  "(name :version V) for each versioned dependency of lisp-mcp/http in the
-installed lisp-mcp.asd under SYSTEMS. Installing lisp-mcp resolves its primary
-system only, and the install keeps what is already in the tree: without these
-the tree can hold an older http-server-protocol or secrets-protocol than
-lisp-mcp/http asks for (lisp-mcp#118)."
+(defun http-dependencies (systems version)
+  "The dependencies of lisp-mcp/http in the installed lisp-mcp.asd under SYSTEMS.
+Installing lisp-mcp resolves its primary system only, and the install keeps what
+is already in the tree: so these are installed again at their newest version
+(lisp-mcp#118). A (:version NAME V) there is a floor, never the version to
+install: an exact 0.9.0 sits beside the 0.10.0 others need (#278)."
   (let ((asd (merge-pathnames (format nil "lisp-mcp/~@[~A/~]lisp-mcp.asd" version) systems)))
     (when (probe-file asd)
       (asdf:load-asd asd)
       (let ((http (asdf:find-system "lisp-mcp/http" nil)))
         (when http
           (loop for dep in (asdf:system-depends-on http)
-                when (and (consp dep) (eq (first dep) :version))
-                  collect (list (second dep) :version (third dep))))))))
+                for name = (cond ((stringp dep) dep)
+                                 ((and (consp dep) (eq (first dep) :version)) (second dep)))
+                when (and name (not (equal name "lisp-mcp")))
+                  collect name))))))
+
+(defun unmet-floors (roots)
+  "(name . minimum) for each (:version NAME MINIMUM) in the dependency closure of
+ROOTS that the NAME ASDF finds does not meet (or that it does not find), the
+highest minimum per name. An unversioned dependency keeps an old copy in the
+tree: the floor a newer dependent declares then has it installed again (#278)."
+  (let ((floors (make-hash-table :test 'equal)))
+    (dolist (name (dependency-closure roots))
+      (let ((system (asdf:find-system name nil)))
+        (when system
+          (dolist (dep (asdf:system-depends-on system))
+            (when (and (consp dep) (eq (first dep) :version))
+              (let* ((dep-name (string-downcase (string (second dep))))
+                     (minimum (third dep))
+                     (found (asdf:find-system dep-name nil)))
+                (unless (and found (asdf:version-satisfies found minimum))
+                  (let ((old (gethash dep-name floors)))
+                    (when (or (null old) (uiop:version< old minimum))
+                      (setf (gethash dep-name floors) minimum))))))))))
+    (sort (loop for name being the hash-keys of floors using (hash-value minimum)
+                collect (cons name minimum))
+          #'string< :key #'car)))
 
 (defun install-from-oci ()
   "Step 1, in an image with the cl-repository client: install lisp-mcp and its
@@ -187,23 +211,31 @@ process (step 2, LOAD-FROM-REGISTRY)."
     (progv (list (find-symbol "*PROTECT-LOADED-SYSTEMS*" "CL-REPOSITORY-CLIENT/PROTECTED-SYSTEMS")) (list nil)
       (uiop:symbol-call :cl-repo :ensure-systems "lisp-mcp" :version version :default-source :oci
                         :with *install-roots*)
-      (let ((pins (http-pins systems version)))
-        (when pins
-          (uiop:symbol-call :cl-repo :ensure-systems "lisp-mcp" :version version :default-source :oci
-                            :with pins))))
-    (loop repeat 5
-          for outside = (progn
-                          ;; the private tree first, so that only what it lacks is found in the client's
-                          (asdf:initialize-source-registry
-                           `(:source-registry ,@(butlast (rest (installed-registry systems version nil)))
-                                              (:tree ,(namestring client))
-                             :ignore-inherited-configuration))
-                          (outside-tree systems (list* "lisp-mcp" "lisp-mcp/http" *install-roots*)))
-          while outside
-          do (format *error-output* "~&lisp-mcp: also installing ~{~A~^, ~} (the client has its own copy)~%" outside)
-             (uiop:symbol-call :cl-repo :ensure-systems outside :default-source :oci :force t)
-          finally (when outside
-                    (error "could not install ~{~A~^, ~} into ~A" outside systems)))
+      (let ((http (http-dependencies systems version)))
+        (when http
+          (uiop:symbol-call :cl-repo :ensure-systems http :default-source :oci :force t))))
+    (loop with roots = (list* "lisp-mcp" "lisp-mcp/http" *install-roots*)
+              repeat 5
+              for outside = (progn
+                              ;; the private tree first, so that only what it lacks is found in the client's
+                              (asdf:initialize-source-registry
+                               `(:source-registry ,@(butlast (rest (installed-registry systems version nil)))
+                                                  (:tree ,(namestring client))
+                                 :ignore-inherited-configuration))
+                              (outside-tree systems roots))
+              for floors = (unmet-floors roots)
+              while (or outside floors)
+              do (when outside
+                   (format *error-output* "~&lisp-mcp: also installing ~{~A~^, ~} (the client has its own copy)~%" outside)
+                   (uiop:symbol-call :cl-repo :ensure-systems outside :default-source :oci :force t))
+                 (loop for (name . minimum) in floors
+                       do (format *error-output* "~&lisp-mcp: installing ~A ~A or later (a dependent's floor)~%" name minimum)
+                          (uiop:symbol-call :cl-repo :ensure-systems name :minimum minimum :default-source :oci))
+              finally (when (or outside floors)
+                        (error "could not install ~{~A~^, ~} into ~A"
+                               (append outside (loop for (name . minimum) in floors
+                                                     collect (format nil "~A ~A or later" name minimum)))
+                               systems)))
     (unless (uiop:directory-exists-p
              (merge-pathnames (format nil "lisp-mcp/~@[~A/~]" version) systems))
       (error "lisp-mcp ~@[~A ~]could not be installed from ghcr.io/egao1980/cl-systems" version))

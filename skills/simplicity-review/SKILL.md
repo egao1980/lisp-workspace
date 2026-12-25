@@ -1,0 +1,47 @@
+---
+name: simplicity-review
+description: >-
+  Review a diff or a repo for needless complexity before filing clean-up
+  findings or proposing a new abstraction, macro, DSL, generic function or
+  system split. Checklist from rule simplicity; each finding needs evidence and
+  a named cost. "Do nothing" is a valid result.
+---
+
+# Simplicity review
+
+Rule: [simplicity](../../rules/simplicity.md). Run this on a diff, a PR or a repo before you file clean-up findings or propose new structure.
+
+## Questions and the evidence each needs
+
+| Question | Evidence before it counts |
+|---|---|
+| Is this feature, option or knob needed now? | The caller or issue that needs it today. |
+| Is the new abstraction, macro, DSL, generic function or system split earned? | Two real callers by name (file and function). For a macro: why a function cannot do it. |
+| Is the cut point narrow? | The exported symbols it adds and what complexity they hide. |
+| Would merging these duplicates help? | A past change that had to touch every copy (commit or PR). |
+| Can one behaviour be read in one place? | The files a reader must open to follow it, listed. |
+| Is an expression too dense? | The form and the intermediate values it should name. |
+| Do the tests catch regressions? | The bug without a failing test, or the mock that hides a real piece. |
+| Is a refactor safe to land? | It splits into steps that each load and pass tests. |
+| Do we know why the odd code exists? | `git log` / blame / issue link, and a test pinning its behaviour. |
+| Can a failure be followed in production? | The branch with no log line, or the missing request id. |
+| Is the optimisation justified? | A measured profile or timing, with numbers. Network calls and load time count. |
+| Is the API simple for the common case? | The calling code for the common case, written out. |
+| Is the new tool or pattern needed? | The problem it solves that the stack does not. |
+
+No evidence: drop the question for this item.
+
+## Outcomes
+
+1. **Do nothing.** A normal, valid result. Say "no findings" and stop.
+2. **Do the smaller thing.** Inline the wrapper, name the intermediate values, keep the duplicate, add the one log line, write the regression test. Do it in the current change when it is yours and small.
+3. **File it.** One issue per finding on the owning repo, filed the way the workspace files issues. Body: the evidence above, and the cost.
+
+A finding with no named cost to a user or a maintainer (time lost, a bug it caused or will cause, load time, a reader who could not follow it) is not filed.
+
+## Do not
+
+- File style preferences, or "could be more generic" without a second caller.
+- Propose a new abstraction to fix duplication found in one place.
+- Rewrite code whose reason you have not found.
+- Contradict another rule; where this rule and another disagree, see "Open tensions" in the rule and follow the other rule.

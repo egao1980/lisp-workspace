@@ -15,8 +15,8 @@ Rule: [simplicity](../../rules/simplicity.md). Run this on a diff, a PR or a rep
 
 | Question | Evidence before it counts |
 |---|---|
-| Is this feature, option or knob needed now? | The caller or issue that needs it today. |
-| Is the new abstraction, macro, DSL, generic function or system split earned? | Two real callers by name (file and function). For a macro: why a function cannot do it. |
+| Is this feature, option or knob needed now? | The caller or issue that needs it today. A feature the component's specification requires counts as needed. |
+| Is the new abstraction, macro, DSL, generic function or system split earned? | Two real callers by name (file and function). For a macro: why a function cannot do it. Not asked of the protocol/backend split of a core component whose structure is known. |
 | Is the cut point narrow? | The exported symbols it adds and what complexity they hide. |
 | Would merging these duplicates help? | A past change that had to touch every copy (commit or PR). |
 | Can one behaviour be read in one place? | The files a reader must open to follow it, listed. |
@@ -25,6 +25,7 @@ Rule: [simplicity](../../rules/simplicity.md). Run this on a diff, a PR or a rep
 | Is a refactor safe to land? | It splits into steps that each load and pass tests. |
 | Do we know why the odd code exists? | `git log` / blame / issue link, and a test pinning its behaviour. |
 | Can a failure be followed in production? | The branch with no log line, or the missing request id. |
+| Are logging and telemetry covered where they should be? | The request, job or I/O path with no `log-protocol` line or no `telemetry-protocol` span or metric, or a stray `format t`. |
 | Is the optimisation justified? | A measured profile or timing, with numbers. Network calls and load time count. |
 | Is the API simple for the common case? | The calling code for the common case, written out. |
 | Is the new tool or pattern needed? | The problem it solves that the stack does not. |
@@ -44,4 +45,5 @@ A finding with no named cost to a user or a maintainer (time lost, a bug it caus
 - File style preferences, or "could be more generic" without a second caller.
 - Propose a new abstraction to fix duplication found in one place.
 - Rewrite code whose reason you have not found.
-- Contradict another rule; where this rule and another disagree, see "Open tensions" in the rule and follow the other rule.
+- Cut a feature a specification requires, or file "split too early" against a core component whose structure is known.
+- Contradict another rule; see "Owner rulings" and "Open tensions" in the rule, and on an open tension follow the other rule.

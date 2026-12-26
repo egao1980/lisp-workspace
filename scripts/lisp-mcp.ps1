@@ -28,7 +28,7 @@
 $Here = $PSScriptRoot
 $Workspace = (Resolve-Path (Join-Path $Here '../..')).ProviderPath
 $UserHome = if ($env:HOME) { $env:HOME } else { $HOME }
-$Version = if ($env:LISP_MCP_VERSION) { $env:LISP_MCP_VERSION } else { '0.33.0' }
+$Version = if ($env:LISP_MCP_VERSION) { $env:LISP_MCP_VERSION } else { '0.34.0' }
 $Cache = Join-Path $(if ($env:XDG_CACHE_HOME) { $env:XDG_CACHE_HOME } else { Join-Path $UserHome '.cache' }) 'lisp-mcp'
 $ExeSuffix = if ($IsWindows) { '.exe' } else { '' }
 $Bin = if ($env:LISP_MCP_BIN) { $env:LISP_MCP_BIN } else { Join-Path $Cache "lisp-mcp-$Version$ExeSuffix" }
@@ -203,14 +203,18 @@ function Confirm-Bin {   # make $Bin an executable that starts: build it when mi
 # `lisp-mcp.ps1 server CMD` runs one long-lived lisp-mcp over HTTP on loopback
 # for every client session; clients connect by URL (/mcp all tools, /code,
 # /image). State: $StateDir (pid, port, version, token (owner-only), log, lock).
-#   start     start it unless it answers; safe when several callers race (lock)
-#   status    up or down, pid, port, version, log; says when the launcher's
+#   start     start it unless it answers; safe when several callers race (lock).
+#             A live server that does not answer is waited for, never replaced;
+#             a port that another process holds is an error that names it
+#   status    up (exit 0), alive but not answering (3) or down (1), pid, port,
+#             version, log, how the last server ended; says when the launcher's
 #             version is newer than the running one (it never kills it)
 #   stop      stop it (its images stop with it)
 #   restart   stop, then start
 #   headers   start it if needed (in the background), then print the request
 #             headers as JSON: the token and Lisp-Mcp-Root (the project).
-#             Claude Code `headersHelper`; it runs on every connect.
+#             Claude Code `headersHelper`; it runs on every connect. A server
+#             that did not come up is reported on stderr.
 #   url       the /mcp URL
 # Env: LISP_MCP_PORT (7391), LISP_MCP_SERVER_ROOT ($HOME: the bound; sessions
 # narrow it with Lisp-Mcp-Root), LISP_MCP_SERVER_ROOTS (more bounds, ';'-separated; Windows default:
@@ -219,7 +223,10 @@ function Confirm-Bin {   # make $Bin an executable that starts: build it when mi
 # LISP_MCP_ORPHAN_TIMEOUT (unset: images of ended sessions are kept).
 # Windows: the server starts hidden through ShellExecute (cmd /c, its stdout and stderr in
 # $StateDir/server.out), so it holds none of the caller's handles (a hook's stdout pipe would
-# keep Claude Code waiting). The pid file names that cmd; stop ends its process tree.
+# keep Claude Code waiting). The pid file names that cmd; stop ends its process tree. When the
+# server ends by itself, that cmd writes its exit status to server.exit; the next start logs it with
+# the time and what the server printed last (SBCL's "Heap exhausted, game over" goes to stderr
+# only) and keeps the output as server.out.1 (lisp-mcp#192).
 $StateDir = if ($env:LISP_MCP_STATE_DIR) { $env:LISP_MCP_STATE_DIR } else {
   Join-Path $(if ($env:XDG_STATE_HOME) { $env:XDG_STATE_HOME } else { Join-Path $UserHome '.local/state' }) 'lisp-mcp' }
 $Port = if ($env:LISP_MCP_PORT) { $env:LISP_MCP_PORT } else { '7391' }
@@ -236,7 +243,7 @@ elseif ($IsWindows) {
 $StartTimeout = if ($env:LISP_MCP_START_TIMEOUT) { [int]$env:LISP_MCP_START_TIMEOUT } else { 60 }
 $LogMax = if ($env:LISP_MCP_LOG_MAX) { [long]$env:LISP_MCP_LOG_MAX } else { 10485760 }
 $SLog = Join-Path $StateDir 'server.log'; $SPid = Join-Path $StateDir 'server.pid'; $SPort = Join-Path $StateDir 'server.port'
-$SOut = Join-Path $StateDir 'server.out'; $SVer = Join-Path $StateDir 'server.version'; $SToken = Join-Path $StateDir 'token'; $SLock = Join-Path $StateDir 'server.lock'
+$SOut = Join-Path $StateDir 'server.out'; $SExit = Join-Path $StateDir 'server.exit'; $SVer = Join-Path $StateDir 'server.version'; $SToken = Join-Path $StateDir 'token'; $SLock = Join-Path $StateDir 'server.lock'
 $LogErrors = $false   # a background start: errors go to the server log, nobody reads its stderr
 
 function Write-ServerErr([string]$Line) { if ($script:LogErrors) { Write-Note $Line } else { Write-Err $Line } }
@@ -261,8 +268,8 @@ function New-StateDir {
   }
 }
 
-function Get-Health {   # the /health body, '' when nothing answers
-  $c = [Net.Http.HttpClient]::new(); $c.Timeout = [TimeSpan]::FromSeconds(2)
+function Get-Health([int]$Seconds = 2) {   # the /health body, '' when nothing answers
+  $c = [Net.Http.HttpClient]::new(); $c.Timeout = [TimeSpan]::FromSeconds($Seconds)
   try { $c.GetStringAsync("http://127.0.0.1:$Port/health").GetAwaiter().GetResult() } catch { '' } finally { $c.Dispose() }
 }
 function Test-ServerUp { (Get-Health).StartsWith('lisp-mcp ') }
@@ -276,6 +283,25 @@ function Test-PidAlive {
   $id = Get-ServerPid
   if ($null -eq $id) { return $false }
   try { $p = [Diagnostics.Process]::GetProcessById($id); -not $p.HasExited } catch { $false }
+}
+function Get-PortHolder {   # who listens on $Port, for a message; '' when nobody does
+  $id = if ($IsWindows) { @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | ForEach-Object OwningProcess)[0] }
+        elseif (Get-Command lsof -ErrorAction SilentlyContinue) { @(& lsof -nP "-iTCP:$Port" -sTCP:LISTEN -t 2>$null)[0] }
+  if (-not $id) { return '' }
+  $p = Get-Process -Id $id -ErrorAction SilentlyContinue
+  if ($p) { "pid $id ($($p.ProcessName))" } else { "pid $id, which has ended: a process it started still has its socket" }
+}
+function Get-LastEnd {   # how the last server ended, as lines; none after a stop or while one runs
+  if (-not (Test-Path -LiteralPath $SExit -PathType Leaf)) { return }
+  $at = (Get-Item -LiteralPath $SExit).LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
+  "the server started before ended at $at, exit status $(([IO.File]::ReadAllText($SExit)).Trim())"
+  if (Test-Path -LiteralPath $SOut -PathType Leaf) { Get-Content -LiteralPath $SOut -Tail 40 | Where-Object { $_.Trim() } | ForEach-Object { "  $_" } }
+}
+function Save-LastEnd {   # before a start: that into the log, its output aside
+  $lines = @(Get-LastEnd)
+  if ($lines.Count) { Write-Note ($lines -join "`n") }
+  if ((Test-Path -LiteralPath $SOut -PathType Leaf) -and (Get-Item -LiteralPath $SOut).Length -gt 0) { Move-Item -Force -LiteralPath $SOut -Destination "$SOut.1" }
+  Remove-Item -Force -LiteralPath $SExit -ErrorAction SilentlyContinue
 }
 function Write-Note([string]$Message) {
   try { New-StateDir; [IO.File]::AppendAllText($SLog, "$([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')) lisp-mcp.ps1: $Message`n") } catch { }
@@ -337,6 +363,9 @@ function Start-Locked {   # Start-Server's work, under the lock
     Write-ServerErr "lisp-mcp: pid $(Get-ServerPid) does not answer on port $Port; see $SLog, or lisp-mcp.ps1 server restart"
     return 1
   }
+  # no live server of ours: a listener on the port would fail the new one (a stopped one may take a moment)
+  for ($i = 0; $i -lt 12 -and ($holder = Get-PortHolder); $i++) { Start-Sleep -Milliseconds 250 }
+  if ($holder) { Write-ServerErr "lisp-mcp: port $Port is held by $holder; nothing started"; return 1 }
   Remove-Item -Force -LiteralPath $SPid -ErrorAction SilentlyContinue   # stale: the process is gone
   if ($Source -cne 'checkout' -and -not $env:LISP_MCP_BIN) {
     $w = [IO.StreamWriter]::new($SLog, $true); $w.AutoFlush = $true
@@ -346,6 +375,7 @@ function Start-Locked {   # Start-Server's work, under the lock
   }
   Confirm-Token
   Move-BigLog
+  Save-LastEnd
   Write-Note "starting $Bin on 127.0.0.1:$Port (roots $($ServerRoots -join ', '))"
   $argv = @('--transport', 'http', '--host', '127.0.0.1', '--port', $Port)
   foreach ($r in $ServerRoots) { $argv += '--root', $r }
@@ -355,7 +385,8 @@ function Start-Locked {   # Start-Server's work, under the lock
   if ($Source -ceq 'checkout') { $exe = (Get-Process -Id $PID).Path; $argv = @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath) + $argv }   # loads the checkouts on each start
   # cmd /c keeps the server's stdout and stderr in server.out (a crash before it opens --log shows there;
   # not the log itself: Windows refuses the server a file that cmd holds open)
-  $line = "$(ConvertTo-ArgLine (@($exe) + $argv)) > `"$SOut`" 2>&1"
+  # `call echo` reads the exit status after the server ended, not when cmd reads the line
+  $line = "$(ConvertTo-ArgLine (@($exe) + $argv)) > `"$SOut`" 2>&1 & > `"$SExit`" call echo %^errorlevel%"
   try { $p = Start-Process -FilePath $env:ComSpec -ArgumentList "/d /s /c `"$line`"" -WindowStyle Hidden -PassThru -ErrorAction Stop }
   catch { Write-ServerErr "lisp-mcp: cannot start ${exe}: $($_.Exception.Message)"; return 1 }
   [IO.File]::WriteAllText($SPid, "$($p.Id)`n"); [IO.File]::WriteAllText($SPort, "$Port`n"); [IO.File]::WriteAllText($SVer, "$Version`n")
@@ -374,7 +405,7 @@ function Stop-Server {
   $id = Get-ServerPid
   try { [Diagnostics.Process]::GetProcessById($id).Kill($true) } catch { }
   for ($i = 0; $i -lt 40 -and (Test-PidAlive); $i++) { Start-Sleep -Milliseconds 250 }
-  Remove-Item -Force -LiteralPath $SPid -ErrorAction SilentlyContinue
+  Remove-Item -Force -LiteralPath $SPid, $SExit -ErrorAction SilentlyContinue   # asked for: no crash to tell of
   Write-Note "stopped pid $id"
   "lisp-mcp: stopped pid $id"
   0
@@ -388,7 +419,14 @@ function Show-ServerStatus {
     Show-VersionNote
     return 0
   }
-  "lisp-mcp: down on port $Port$(if (Test-PidAlive) { " (pid $(Get-ServerPid) alive, not answering)" })"
+  if (Test-PidAlive) {   # busy (a long GC) or hung: ask once more, with patience
+    if ((Get-Health 8).StartsWith('lisp-mcp ')) { "lisp-mcp: up on http://127.0.0.1:$Port/, slow to answer (pid $(Get-ServerPid))"; return 0 }
+    "lisp-mcp: not answering on port $Port, but pid $(Get-ServerPid) is alive (starting, busy or hung); see $SLog"
+    return 3
+  }
+  $holder = Get-PortHolder
+  "lisp-mcp: down on port $Port$(if ($holder) { "; the port is held by $holder" })"
+  Get-LastEnd
   1
 }
 
@@ -397,7 +435,11 @@ function Write-Headers {   # never fails and prints only JSON: a failed start sh
   if (-not (Test-ServerUp)) {
     # in the background: a first build outlasts the client's helper timeout
     try { Start-ServerInBackground } catch { }
-    $null = Wait-Up 8
+    if (-not (Wait-Up 8)) {
+      # the headers are printed all the same: a client that connects without them to a server that
+      # comes up a moment later gets a 401 and may look for OAuth (lisp-mcp#190)
+      Write-Err "lisp-mcp: the server did not come up on port $Port within 8 s; see lisp-mcp.ps1 server status and $SLog"
+    }
   }
   $root = if ($env:LISP_MCP_ROOT) { $env:LISP_MCP_ROOT } elseif ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { (Get-Location).ProviderPath }
   $tok = try { @(Get-Content -LiteralPath $SToken -TotalCount 1 -ErrorAction Stop)[0] } catch { '' }

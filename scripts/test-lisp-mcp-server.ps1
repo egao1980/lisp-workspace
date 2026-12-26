@@ -10,7 +10,7 @@
 #
 # Checks: three starts at once start one server; status; headers JSON (token, root); a stale
 # pid file; a version newer than the running server is told, not acted on; stop; the token is
-# readable by its owner only.
+# readable by its owner only; the reason of an exit is kept; a busy server and a taken port.
 
 $ErrorActionPreference = 'Stop'
 $L = Join-Path $PSScriptRoot 'lisp-mcp.ps1'
@@ -24,7 +24,7 @@ $Port = $probe.LocalEndpoint.Port; $probe.Stop()
 $env:LISP_MCP_STATE_DIR = "$T/state"; $env:LISP_MCP_PORT = "$Port"; $env:LISP_MCP_VERSION = '9.9.9'
 $env:LISP_MCP_START_TIMEOUT = '20'; $env:LISP_MCP_ROOT = "$T/project"; $env:LISP_MCP_SOURCE = $null
 $env:LISP_MCP_SERVER_ROOTS = "$T\x1;$T\x2"
-$env:FAKE_VERSION = '9.9.9'; $env:FAKE_PORT = "$Port"; $env:FAKE_STARTS = "$T/starts"
+$env:FAKE_VERSION = '9.9.9'; $env:FAKE_PORT = "$Port"; $env:FAKE_STARTS = "$T/starts"; $env:FAKE_HANG = "$T/hang"
 
 # The fake: records each start, then answers every request with its version. A .cmd shim, so
 # it starts the way an executable does (ShellExecute).
@@ -34,7 +34,7 @@ if ($env:FAKE_CRASH) { [Console]::Error.WriteLine('fake: cannot open the log'); 
 Start-Sleep -Milliseconds 500   # a real start takes a moment: the racers must wait, not start more
 $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, [int]$env:FAKE_PORT); $l.Start()
 while ($true) {
-  $c = $l.AcceptTcpClient(); $s = $c.GetStream(); $r = [IO.StreamReader]::new($s)
+  $c = $l.AcceptTcpClient(); while (Test-Path -LiteralPath $env:FAKE_HANG) { Start-Sleep -Milliseconds 100 }; $s = $c.GetStream(); $r = [IO.StreamReader]::new($s)
   while ($r.ReadLine()) { }
   $b = [Text.Encoding]::ASCII.GetBytes("HTTP/1.0 200 OK`r`nContent-Type: text/plain`r`nConnection: close`r`n`r`nlisp-mcp $env:FAKE_VERSION`n")
   $s.Write($b, 0, $b.Length); $s.Flush(); $c.Close()
@@ -98,6 +98,33 @@ try {
   Check 'a crash at start fails the start' { (Invoke-L server start).Code -ne 0 }
   Check 'and its stderr is in server.out' { (Get-Content -LiteralPath "$T/state/server.out" -Raw).Contains('fake: cannot open the log') }
   $env:FAKE_CRASH = $null; $env:LISP_MCP_START_TIMEOUT = '20'
+
+  # the reason a server ended survives the next start (lisp-mcp#192)
+  $log = { Get-Content -LiteralPath "$T/state/server.log" -Raw }
+  Check 'status when down says how the last server ended' { $r = Invoke-L server status; $r.Code -eq 1 -and $r.Out.Contains('exit status 1') -and $r.Out.Contains('fake: cannot open the log') }
+  Check 'start after a crash' { (Invoke-L server start).Code -eq 0 }
+  Check 'the log has the exit status and the last output of the server before' { (& $log) -match '\dZ lisp-mcp\.ps1: the server started before ended at \S+Z, exit status 1' -and (& $log).Contains('fake: cannot open the log') }
+  Check 'its server.out is kept as server.out.1' { (Get-Content -LiteralPath "$T/state/server.out.1" -Raw).Contains('fake: cannot open the log') }
+
+  # a live server that does not answer is not "down", and is not replaced
+  $env:LISP_MCP_START_TIMEOUT = '2'; $n = Get-Starts
+  [IO.File]::WriteAllText("$T/hang", '')
+  Check 'status: a server that does not answer is not down (exit 3)' { $r = Invoke-L server status; $r.Code -eq 3 -and $r.Out.Contains('not answering') }
+  Check 'start leaves a server that does not answer alone' { (Invoke-L server start).Code -ne 0 -and (Get-Starts) -eq $n }
+  Remove-Item -LiteralPath "$T/hang"
+  $null = Invoke-L server stop
+  Check 'after stop, status does not tell of a crash' { -not (Invoke-L server status).Out.Contains('exit status') }
+
+  # another process holds the port: say so at once, start nothing
+  $env:LISP_MCP_START_TIMEOUT = '20'; $n = Get-Starts
+  $held = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $Port); $held.Start()
+  try {
+    Check 'start refuses a taken port and names its holder' { $r = Invoke-L server start; $r.Code -ne 0 -and $r.Out.Contains("port $Port is held by") -and $r.Out.Contains("$PID") -and (Get-Starts) -eq $n }
+    Check 'status names the holder' { (Invoke-L server status).Out.Contains("held by") }
+    Check 'headers with no server: JSON on stdout, the failure on stderr' {
+      $o = & $Pwsh -NoProfile -NonInteractive -File $L server headers 2>"$T/err"
+      "$o".StartsWith('{') -and (Get-Content -LiteralPath "$T/err" -Raw).Contains('did not come up') }
+  } finally { $held.Stop() }
 } finally {
   if (Test-Path -LiteralPath "$T/state/server.pid") { try { [Diagnostics.Process]::GetProcessById([int](Get-Content -LiteralPath "$T/state/server.pid")).Kill($true) } catch { } }
   Get-Process pwsh -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*$T*" } | ForEach-Object { try { $_.Kill($true) } catch { } }

@@ -8,7 +8,8 @@
 #
 # Checks: three starts at once start one server; status; headers JSON (token,
 # root); a stale pid file; a version newer than the running server is told,
-# not acted on; stop; the token file is 0600.
+# not acted on; stop; the token file is 0600; the reason of an exit is kept; a busy
+# server and a taken port.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -33,7 +34,7 @@ echo "start \$*" >>"$T/starts"
 sleep 0.5   # a real start takes a moment: the racers must wait, not start more
 exec perl -MIO::Socket::INET -e '
   my \$s = IO::Socket::INET->new(Listen => 5, LocalAddr => "127.0.0.1:$PORT", ReuseAddr => 1) or die;
-  while (my \$c = \$s->accept) { my \$r = <\$c>; print \$c "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nlisp-mcp \$ENV{FAKE_VERSION}\n"; close \$c }'
+  while (my \$c = \$s->accept) { exit 7 if -e "$T/crash"; select(undef, undef, undef, 0.1) while -e "$T/hang"; my \$r = <\$c>; print \$c "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nlisp-mcp \$ENV{FAKE_VERSION}\n"; close \$c }'
 EOF
 chmod +x "$LISP_MCP_BIN"
 export FAKE_VERSION=9.9.9
@@ -78,6 +79,36 @@ check "headers while up print only JSON" bash -c "'$L' server headers | head -c1
 # headers when down: start in the background, JSON at once
 check "headers when down start it" bash -c "'$L' server headers >/dev/null && sleep 1 && '$L' server status >/dev/null"
 "$L" server stop >/dev/null
+
+# the reason a server ended survives the next start (lisp-mcp#192)
+starts() { wc -l <"$T/starts" | tr -d ' '; }
+check "after stop, status does not tell of a crash" bash -c "! '$L' server status | grep -q 'exit status'"
+"$L" server start >/dev/null
+touch "$T/crash"; "$L" server status >/dev/null || true; sleep 0.5; rm -f "$T/crash"
+check "status when down says how the last server ended" bash -c "'$L' server status | grep -q 'exit status 7'"
+check "start after a crash" bash -c "'$L' server start >/dev/null"
+check "the log has the time and exit status of the server before" \
+  grep -Eq 'Z lisp-mcp\.sh: the server started before ended at [^ ]+Z, exit status 7' "$T/state/server.log"
+
+# a live server that does not answer is not "down", and is not replaced
+n="$(starts)"; touch "$T/hang"
+rc=0; out="$("$L" server status)" || rc=$?
+check "status: a server that does not answer is not down (exit 3)" bash -c "[[ $rc == 3 && '$out' == *'not answering'* ]]"
+check "start leaves a server that does not answer alone" bash -c "! LISP_MCP_START_TIMEOUT=2 '$L' server start 2>/dev/null"
+check "and starts nothing" bash -c "[[ $(starts) == $n ]]"
+rm -f "$T/hang"; "$L" server stop >/dev/null
+
+# another process holds the port: say so at once, start nothing
+if command -v lsof >/dev/null 2>&1 || command -v ss >/dev/null 2>&1; then
+  perl -MIO::Socket::INET -e '$s = IO::Socket::INET->new(Listen => 5, LocalAddr => "127.0.0.1:'"$PORT"'", ReuseAddr => 1) or die; sleep 60' &
+  held=$!; sleep 0.5; n="$(starts)"
+  check "start refuses a taken port and names its holder" bash -c "'$L' server start 2>&1 | grep -q 'port $PORT is held by pid $held'"
+  check "and starts nothing" bash -c "[[ $(starts) == $n ]]"
+  check "status names the holder" bash -c "'$L' server status | grep -q 'held by pid $held'"
+  check "headers with no server: JSON on stdout, the failure on stderr" \
+    bash -c "'$L' server headers 2>'$T/err' | head -c1 | grep -q '{' && grep -q 'did not come up' '$T/err'"
+  kill "$held" 2>/dev/null || true
+else echo "skip the taken port: neither lsof nor ss"; fi
 
 echo
 if [[ $fails == 0 ]]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

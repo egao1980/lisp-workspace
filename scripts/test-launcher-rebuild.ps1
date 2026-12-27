@@ -122,22 +122,26 @@ try {
   Run-Case 'lisp-mcp' (Join-Path $Here 'lisp-mcp.ps1') "$T/cache/lisp-mcp/lisp-mcp-9.9.9.exe" @('--root', '/r')
   Run-Case 'cl-stack-code' (Join-Path $Here 'cl-stack-code.ps1') "$T/cache/cl-stack-code/cl-stack-code-9.9.9-sbcl-bin-2.4.11.exe" @()
 
-  # the lock of a build that was killed is taken over at once; a live owner's is waited for (#228)
-  $mcpBin = "$T/cache/lisp-mcp/lisp-mcp-9.9.9.exe"; $mcp = Join-Path $Here 'lisp-mcp.ps1'
-  $dead = Start-Process -FilePath $env:ComSpec -ArgumentList '/c exit' -WindowStyle Hidden -PassThru; $dead.WaitForExit()
-  Remove-Item -Force -LiteralPath $mcpBin, "$mcpBin.stamp" -ErrorAction SilentlyContinue
-  $null = New-Item -ItemType Directory -Force -Path "$mcpBin.lock"
-  foreach ($f in "$mcpBin.lock/pid.$($dead.Id)", "$mcpBin.tmp.$($dead.Id)") { [IO.File]::WriteAllText($f, '') }
-  Invoke-Launcher $mcp @('--root', '/r', 'after')
-  Check "lisp-mcp: the next start takes over a killed build's lock" ($Out -ceq 'fake ok --root /r after' -and $Err.Contains('is gone'))
-  Check 'lisp-mcp: and leaves nothing of it' (-not (Test-Path -LiteralPath "$mcpBin.lock") -and -not (Test-Path -LiteralPath "$mcpBin.tmp.$($dead.Id)"))
-  Remove-Item -Force -LiteralPath $mcpBin, "$mcpBin.stamp" -ErrorAction SilentlyContinue
-  $null = New-Item -ItemType Directory -Force -Path "$mcpBin.lock"; [IO.File]::WriteAllText("$mcpBin.lock/pid.$PID", '')
-  $p = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-NonInteractive', '-File', "`"$mcp`"", '--root', '/r', 'wait') -WindowStyle Hidden -PassThru -RedirectStandardError "$T/wait.err"
-  Check "lisp-mcp: a live build's lock is waited for" (-not $p.WaitForExit(8000))
-  $p.Kill($true); $p.WaitForExit()
-  Check 'lisp-mcp: and says so' ([IO.File]::ReadAllText("$T/wait.err").Contains('waiting for another build'))
-  Remove-Item -Recurse -Force -LiteralPath "$mcpBin.lock"
+  # the lock of a build that was killed is taken over at once; a live owner's is waited for (#228, #304)
+  function Killed-Case([string]$Name, [string]$Launcher, [string]$Bin, [string[]]$Extra) {
+    $pre = if ($Extra.Count) { ($Extra -join ' ') + ' ' } else { '' }
+    $dead = Start-Process -FilePath $env:ComSpec -ArgumentList '/c exit' -WindowStyle Hidden -PassThru; $dead.WaitForExit()
+    Remove-Item -Force -LiteralPath $Bin, "$Bin.stamp" -ErrorAction SilentlyContinue
+    $null = New-Item -ItemType Directory -Force -Path "$Bin.lock"
+    foreach ($f in "$Bin.lock/pid.$($dead.Id)", "$Bin.tmp.$($dead.Id)") { [IO.File]::WriteAllText($f, '') }
+    Invoke-Launcher $Launcher (@($Extra) + 'after')
+    Check "${Name}: the next start takes over a killed build's lock" ($Out -ceq "fake ok ${pre}after" -and $Err.Contains('is gone'))
+    Check "${Name}: and leaves nothing of it" (-not (Test-Path -LiteralPath "$Bin.lock") -and -not (Test-Path -LiteralPath "$Bin.tmp.$($dead.Id)"))
+    Remove-Item -Force -LiteralPath $Bin, "$Bin.stamp" -ErrorAction SilentlyContinue
+    $null = New-Item -ItemType Directory -Force -Path "$Bin.lock"; [IO.File]::WriteAllText("$Bin.lock/pid.$PID", '')
+    $p = Start-Process -FilePath 'pwsh' -ArgumentList (@('-NoProfile', '-NonInteractive', '-File', "`"$Launcher`"") + $Extra + 'wait') -WindowStyle Hidden -PassThru -RedirectStandardError "$T/wait.err"
+    Check "${Name}: a live build's lock is waited for" (-not $p.WaitForExit(8000))
+    $p.Kill($true); $p.WaitForExit()
+    Check "${Name}: and says so" ([IO.File]::ReadAllText("$T/wait.err").Contains('waiting for another build'))
+    Remove-Item -Recurse -Force -LiteralPath "$Bin.lock"
+  }
+  Killed-Case 'lisp-mcp' (Join-Path $Here 'lisp-mcp.ps1') "$T/cache/lisp-mcp/lisp-mcp-9.9.9.exe" @('--root', '/r')
+  Killed-Case 'cl-stack-code' (Join-Path $Here 'cl-stack-code.ps1') "$T/cache/cl-stack-code/cl-stack-code-9.9.9-sbcl-bin-2.4.11.exe" @()
 
   # --which; other versions' executables survive a build, --prune deletes them (#170)
   $old = "$T/cache/cl-stack-code/cl-stack-code-9.8.0-sbcl-bin-2.4.11.exe"
@@ -148,7 +152,10 @@ try {
   $driver = "$T/cache/cl-stack-code/cl-stack-code-launch.lisp"
   Copy-Item -Force -LiteralPath $old -Destination $other
   foreach ($f in "$old.stamp", $driver) { [IO.File]::WriteAllText($f, '') }
+  $trees = 'systems', 'systems-9.7.0', 'systems-9.8.0', 'systems-9.9.9' | ForEach-Object { "$T/cache/cl-stack-code/$_" }
+  $null = New-Item -ItemType Directory -Force -Path $trees
   Invoke-Launcher (Join-Path $Here 'cl-stack-code.ps1') @('--prune')
+  Check 'cl-stack-code: --prune deletes the systems no executable was built from' ((@($trees | Where-Object { Test-Path -LiteralPath $_ }) -join ' ') -ceq "$($trees[2]) $($trees[3])")
   Check 'cl-stack-code: --prune deletes it, and says so' ($Status -eq 0 -and $Out.Contains('cl-stack-code-9.8.0-sbcl-bin-2.4.11.exe') -and -not (Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath "$old.stamp"))
   Check 'cl-stack-code: --prune keeps this version, other providers and the driver' ((Test-Path -LiteralPath "$T/cache/cl-stack-code/cl-stack-code-9.9.9-sbcl-bin-2.4.11.exe") -and (Test-Path -LiteralPath $other) -and (Test-Path -LiteralPath $driver))
   Invoke-Launcher (Join-Path $Here 'cl-stack-code.ps1') @('--which')

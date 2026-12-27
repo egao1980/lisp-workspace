@@ -8,8 +8,9 @@
 #   cl-stack-code.ps1 --acp [args] serve the Agent Client Protocol for editors (needs >= 0.11.0)
 #   cl-stack-code.ps1 --build      install cl-stack-code from ghcr.io and write the executable
 #   cl-stack-code.ps1 --which      print the executable path (building it when missing)
-#   cl-stack-code.ps1 --prune      delete the executables of other versions and Lisps; a build
-#                                  keeps them, as an editor's configuration may name one
+#   cl-stack-code.ps1 --prune      delete the executables of other versions and Lisps, and the
+#                                  installed systems no executable needs; a build keeps them,
+#                                  as an editor's configuration may name one
 #
 # Env: CL_STACK_CODE_VERSION (OCI tag, default below), CL_STACK_CODE_BIN (executable path),
 # CL_STACK_CODE_PROVIDERS (in-process model providers to install with it: "llama-cpp",
@@ -21,17 +22,18 @@
 # of time. The executable's name carries the version and the Lisp (and .exe on Windows), so
 # bumping VERSION or upgrading SBCL builds a new one. Needs Roswell (ros) and the
 # cl-repository client (~/.cl-repository-client). Build output goes to stderr only.
-# Runs started at once share one build under a lock. A copy of this script on its own
-# (downloaded) fetches its build driver, cl-stack-code-launch.lisp, from egao1980/lisp-workspace.
+# Runs started at once share one build under a lock (launcher-lock.ps1). A copy of this script on
+# its own (downloaded) fetches that file and the build driver, cl-stack-code-launch.lisp, from
+# egao1980/lisp-workspace.
 
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 $Self = Get-Item -LiteralPath $PSCommandPath
 if ($Self.LinkType) { $Self = $Self.ResolveLinkTarget($true) }   # a symlink (e.g. on PATH): find the script
 $Here = Split-Path -Parent $Self.FullName
-$LaunchUrl = 'https://raw.githubusercontent.com/egao1980/lisp-workspace/main/scripts/cl-stack-code-launch.lisp'
+$RawUrl = 'https://raw.githubusercontent.com/egao1980/lisp-workspace/main/scripts'
 $UserHome = if ($env:HOME) { $env:HOME } else { $HOME }
-$Version = if ($env:CL_STACK_CODE_VERSION) { $env:CL_STACK_CODE_VERSION } else { '0.21.0' }
+$Version = if ($env:CL_STACK_CODE_VERSION) { $env:CL_STACK_CODE_VERSION } else { '0.22.0' }
 $AcpMin = '0.11.0'
 $Cache = Join-Path $(if ($env:XDG_CACHE_HOME) { $env:XDG_CACHE_HOME } else { Join-Path $UserHome '.cache' }) 'cl-stack-code'
 $ExeSuffix = if ($IsWindows) { '.exe' } else { '' }
@@ -126,21 +128,21 @@ function Test-Stale([switch]$Quiet) {   # true when $Bin is missing or a foreign
   $false
 }
 
-function Get-LaunchFile {   # the build driver: beside this script, else (a downloaded script) fetched once
-  $f = Join-Path $Here 'cl-stack-code-launch.lisp'
+function Get-Beside([string]$Name) {   # its path beside this script, else (a downloaded script) fetched once per version
+  $f = Join-Path $Here $Name
   if (Test-Path -LiteralPath $f -PathType Leaf) { return $f }
-  $f = Join-Path $Cache 'cl-stack-code-launch.lisp'
+  $dir = Join-Path $Cache "launcher-$Version"; $f = Join-Path $dir $Name
   if (-not (Test-Path -LiteralPath $f -PathType Leaf)) {
-    $null = New-Item -ItemType Directory -Force -Path $Cache
-    try { Invoke-WebRequest -Uri $LaunchUrl -OutFile "$f.tmp.$PID" -ErrorAction Stop; Move-Item -Force -LiteralPath "$f.tmp.$PID" -Destination $f }
-    catch { Remove-Item -Force -LiteralPath "$f.tmp.$PID" -ErrorAction SilentlyContinue; Die "cannot download $LaunchUrl" }
+    $null = New-Item -ItemType Directory -Force -Path $dir
+    try { Invoke-WebRequest -Uri "$RawUrl/$Name" -OutFile "$f.tmp.$PID" -ErrorAction Stop; Move-Item -Force -LiteralPath "$f.tmp.$PID" -Destination $f }
+    catch { Remove-Item -Force -LiteralPath "$f.tmp.$PID" -ErrorAction SilentlyContinue; Die "cannot download $RawUrl/$Name" }
   }
   $f
 }
 
 function Invoke-LaunchBuild([string]$Out) {   # write $Out; its exit status
   if (-not (Get-Command ros -ErrorAction SilentlyContinue)) { Die 'needs Roswell (ros) on PATH: https://roswell.github.io' }
-  $driver = Get-LaunchFile
+  $driver = Get-Beside 'cl-stack-code-launch.lisp'
   if (-not (Test-Path -LiteralPath $ClientDir -PathType Container)) {
     Die 'needs the cl-repository client: curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/install.sh | bash'
   }
@@ -196,36 +198,34 @@ function Remove-OtherExecutables {   # delete the executables (and their sidecar
       if (Test-Path -LiteralPath $f.FullName) { Write-Err "cl-stack-code: cannot remove $($f.FullName) (running?)" } else { "removed $($f.FullName)" }
     }
   }
+  # the installed systems: systems-VERSION/, and systems/ of launchers before 0.22.0, which
+  # every executable without a tree of its version may use
+  $left = @(Get-ChildItem -File -Force -LiteralPath $Cache -Filter 'cl-stack-code-*' | Where-Object { $_.Name -cnotmatch '\.(lisp|registry|natives|stamp)$|\.tmp\.' } |
+      ForEach-Object { ($_.Name -creplace '^cl-stack-code-', '').Split('-')[0] })
+  $old = @($left | Where-Object { -not (Test-Path -LiteralPath (Join-Path $Cache "systems-$_")) }).Count -gt 0
+  foreach ($d in @(Get-ChildItem -Directory -Force -LiteralPath $Cache -Filter 'systems*' -ErrorAction SilentlyContinue)) {
+    if ($d.Name -ceq 'systems') { if ($old) { continue } }
+    elseif ($d.Name -cnotlike 'systems-*') { continue }
+    else { $v = $d.Name.Substring(8); if ($v -ceq $Version -or $left -ccontains $v) { continue } }
+    Remove-Item -Recurse -Force -LiteralPath $d.FullName -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $d.FullName) { Write-Err "cl-stack-code: cannot remove $($d.FullName) (in use?)" } else { "removed $($d.FullName)" }
+  }
 }
 
 function Invoke-Build {   # build $Bin once: under a lock, into a temporary file, then renamed; its exit status
-  $lock = "$Bin.lock"; $tmp = "$Bin.tmp.$PID"
-  $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Bin)
-  while ($true) {
-    try { $null = New-Item -ItemType Directory -Path $lock -ErrorAction Stop; break } catch { }
-    if (-not (Test-Path -LiteralPath $lock -PathType Container)) { Write-Err "cl-stack-code: cannot write to $(Split-Path -Parent $Bin)"; return 1 }
-    # a stale lock (a build killed mid-way) is older than half an hour
-    if ((Get-Item -LiteralPath $lock).LastWriteTimeUtc -lt [DateTime]::UtcNow.AddMinutes(-30)) { Remove-Item -Force -LiteralPath $lock -ErrorAction SilentlyContinue; continue }
-    Write-Err "cl-stack-code: waiting for another build of $Bin"
-    Start-Sleep -Seconds 3
-  }
-  $status = 0
-  try {
+  . (Get-Beside 'launcher-lock.ps1')
+  Invoke-WithBuildLock 'cl-stack-code' $Bin {
+    param($tmp)
     # Rebuild (the executable did not start): unless another run rebuilt it meanwhile
-    if ((Test-Stale -Quiet) -or $script:ForceBuild -or ($script:Rebuild -and (Invoke-Probe) -ne 0)) {
-      if (-not $script:Rebuild) { Write-Err "cl-stack-code: building $Bin (cl-stack-code $Version from ghcr.io; later starts are instant)" }
-      $status = Invoke-LaunchBuild $tmp
-      if ($status -eq 0 -and (Test-Path -LiteralPath $tmp -PathType Leaf)) {
-        Set-Executable $tmp
-        if (Test-Path -LiteralPath "$tmp.natives") { Move-Item -Force -LiteralPath "$tmp.natives" -Destination $Natives } else { Remove-Item -Force -LiteralPath $Natives -ErrorAction SilentlyContinue }
-      } else {
-        if ($status -eq 0) { $status = 1 }
-        Write-Err "cl-stack-code: build failed (exit $status)"
-      }
-      Remove-Item -Force -LiteralPath $tmp, "$tmp.natives" -ErrorAction SilentlyContinue
-    }
-  } finally { Remove-Item -Force -LiteralPath $lock -ErrorAction SilentlyContinue }
-  $status
+    if (-not (Test-Stale -Quiet) -and -not $script:ForceBuild -and -not ($script:Rebuild -and (Invoke-Probe) -ne 0)) { return 0 }
+    if (-not $script:Rebuild) { Write-Err "cl-stack-code: building $Bin (cl-stack-code $Version from ghcr.io; later starts are instant)" }
+    $status = Invoke-LaunchBuild $tmp
+    if ($status -eq 0 -and -not (Test-Path -LiteralPath $tmp -PathType Leaf)) { $status = 1 }
+    if ($status -ne 0) { Write-Err "cl-stack-code: build failed (exit $status)"; return $status }
+    Set-Executable $tmp
+    if (Test-Path -LiteralPath "$tmp.natives") { Move-Item -Force -LiteralPath "$tmp.natives" -Destination $Natives } else { Remove-Item -Force -LiteralPath $Natives -ErrorAction SilentlyContinue }
+    0
+  }
 }
 
 function Confirm-Bin {   # make $Bin an executable that starts: build it when missing or stale, rebuild once when it does not start

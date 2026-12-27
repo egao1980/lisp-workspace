@@ -32,6 +32,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE="$(cd "$HERE/../.." && pwd)"
+# shellcheck source=scripts/launcher-lock.sh
+. "$HERE/launcher-lock.sh"
 VERSION="${LISP_MCP_VERSION:-0.34.1}"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/lisp-mcp"
 BIN="${LISP_MCP_BIN:-$CACHE/lisp-mcp-$VERSION}"
@@ -111,55 +113,16 @@ exec_lisp() {  # the last process: it serves on this shell's stdin / stdout, or 
     exec ros +Q run -- --dynamic-space-size 4096 --non-interactive --load "$HERE/lisp-mcp-launch.lisp"
 }
 
-drop_stale_lock() {  # drop_stale_lock LOCK: remove the lock of a build that is gone; 1 when it still counts
-  local f pid="" old
-  for f in "$1"/pid.*; do [[ -e "$f" ]] && pid="${f##*.}"; done
-  old="$(find "$1" -maxdepth 0 -mmin +30 2>/dev/null)" || true
-  if [[ -n "$pid" ]]; then
-    [[ -z "$old" ]] && kill -0 "$pid" 2>/dev/null && return 1
-    rm "$1/pid.$pid" 2>/dev/null || return 1   # of several waiters one removes it, and only this owner's
-    rm -f "$BIN.tmp.$pid"
-    echo "lisp-mcp: the build that held $1 (pid $pid) is gone; starting over" >&2
-  else                                         # no owner named (an older launcher, or just made): by age
-    [[ -n "$old" ]] || return 1
-  fi
-  rmdir "$1" 2>/dev/null
-}
-
-abort_build() {  # abort_build LOCK TMP OWNER CHILD: on a signal, leave nothing behind
-  # shellcheck disable=SC2046 # one pid per word
-  [[ -z "$4" ]] || kill -TERM $(pgrep -P "$4" 2>/dev/null) "$4" 2>/dev/null || true
-  rm -f "$2" "$1/pid.$3"; rmdir "$1" 2>/dev/null
-  exit 143
-}
-
-build() {  # build $BIN once: under a lock, into a temporary file, then renamed
-  local lock="$BIN.lock" owner tmp child=""
-  owner="$(exec sh -c 'echo "$PPID"')"         # this (sub)shell: $$ is the parent's in a background start
-  tmp="$BIN.tmp.$owner"
-  mkdir -p "$(dirname "$BIN")" 2>/dev/null || { echo "lisp-mcp: cannot create $(dirname "$BIN")" >&2; return 1; }
-  until mkdir "$lock" 2>/dev/null; do
-    # no lock there: the directory is not writable, waiting would never end
-    [[ -d "$lock" ]] || { echo "lisp-mcp: cannot write to $(dirname "$BIN")" >&2; return 1; }
-    drop_stale_lock "$lock" && continue
-    echo "lisp-mcp: waiting for another build of $BIN" >&2
-    sleep 3
-  done
-  : >"$lock/pid.$owner"
-  trap 'abort_build "$lock" "$tmp" "$owner" "$child"' TERM INT HUP
-  local status=0
+build_locked() {  # build_locked TMP: under the lock, into TMP, then renamed
   # REBUILD=1 (the executable did not start): unless another start rebuilt it meanwhile
   if [[ ! -x "$BIN" || "${FORCE_BUILD:-0}" == 1 ]] || { [[ "${REBUILD:-0}" == 1 ]] && ! probe; }; then
-    # in the background: bash runs a trap only between commands, but at once during `wait`
-    ( trap - TERM INT HUP; OUTPUT="$tmp" launch build ) &
-    child=$!
-    wait "$child" && mv -f "$tmp" "$BIN" || status=$?
-    rm -f "$tmp"
+    OUTPUT="$1"
+    in_background launch build || return $?
+    mv -f "$1" "$BIN"
   fi
-  rm -f "$lock/pid.$owner"; rmdir "$lock" 2>/dev/null || true
-  trap - TERM INT HUP
-  return $status
 }
+
+build() { with_build_lock lisp-mcp "$BIN" build_locked; }  # build $BIN once
 
 ensure_bin() {  # make $BIN an executable that starts: build it when missing, rebuild once when it does not start
   local status=0 why

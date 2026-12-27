@@ -5,8 +5,9 @@
 #   cl-stack-code.sh --acp [args] serve the Agent Client Protocol for editors (needs >= 0.11.0)
 #   cl-stack-code.sh --build      install cl-stack-code from ghcr.io and write the executable
 #   cl-stack-code.sh --which      print the executable path (building it when missing)
-#   cl-stack-code.sh --prune      delete the executables of other versions and Lisps; a build
-#                                 keeps them, as an editor's configuration may name one
+#   cl-stack-code.sh --prune      delete the executables of other versions and Lisps, and the
+#                                 installed systems no executable needs; a build keeps them,
+#                                 as an editor's configuration may name one
 #
 # Env: CL_STACK_CODE_VERSION (OCI tag, default below), CL_STACK_CODE_BIN (executable path),
 # CL_STACK_CODE_PROVIDERS (in-process model providers to install with it: "llama-cpp",
@@ -21,8 +22,9 @@
 # upgrading SBCL builds a new one. Needs Roswell (ros) and the cl-repository client
 # (~/.cl-repository-client). Build output goes to stderr only.
 # Runs started at once share one build: one builds under a lock into a temporary
-# file and renames it; the others wait for it. A copy of this script on its own
-# (downloaded) fetches its build driver, cl-stack-code-launch.lisp, from egao1980/lisp-workspace.
+# file and renames it; the others wait for it, or take over when it was killed
+# (launcher-lock.sh). A copy of this script on its own (downloaded) fetches that file and the
+# build driver, cl-stack-code-launch.lisp, from egao1980/lisp-workspace.
 set -euo pipefail
 
 SELF="${BASH_SOURCE[0]}"
@@ -30,8 +32,8 @@ while [[ -L "$SELF" ]]; do  # a symlink (e.g. ~/.local/bin/cl-stack-code): find 
   link="$(readlink "$SELF")"; [[ "$link" == /* ]] || link="$(dirname "$SELF")/$link"; SELF="$link"
 done
 HERE="$(cd "$(dirname "$SELF")" && pwd)"
-LAUNCH_URL="https://raw.githubusercontent.com/egao1980/lisp-workspace/main/scripts/cl-stack-code-launch.lisp"
-VERSION="${CL_STACK_CODE_VERSION:-0.21.0}"
+RAW_URL="https://raw.githubusercontent.com/egao1980/lisp-workspace/main/scripts"
+VERSION="${CL_STACK_CODE_VERSION:-0.22.0}"
 ACP_MIN="0.11.0"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/cl-stack-code"
 export PATH="$HOME/.roswell/bin:$PATH"
@@ -119,14 +121,14 @@ stale() {  # true when $BIN is missing or a foreign library it reopens is gone; 
   return 1
 }
 
-launch_file() {  # the build driver: beside this script, else (a downloaded script) fetched once
-  local f="$HERE/cl-stack-code-launch.lisp"
+beside() {  # beside FILE: its path beside this script, else (a downloaded script) fetched once per version
+  local f="$HERE/$1"
   if [[ ! -f "$f" ]]; then
-    f="$CACHE/cl-stack-code-launch.lisp"
+    f="$CACHE/launcher-$VERSION/$1"
     if [[ ! -f "$f" ]]; then
-      mkdir -p "$CACHE"
-      curl -fsSL "$LAUNCH_URL" -o "$f.tmp.$$" && mv -f "$f.tmp.$$" "$f" \
-        || { rm -f "$f.tmp.$$"; die "cannot download $LAUNCH_URL"; }
+      mkdir -p "$(dirname "$f")"
+      curl -fsSL "$RAW_URL/$1" -o "$f.tmp.$$" && mv -f "$f.tmp.$$" "$f" \
+        || { rm -f "$f.tmp.$$"; die "cannot download $RAW_URL/$1"; }
     fi
   fi
   echo "$f"
@@ -134,7 +136,8 @@ launch_file() {  # the build driver: beside this script, else (a downloaded scri
 
 launch_build() {  # write $1
   command -v ros >/dev/null 2>&1 || die "needs Roswell (ros) on PATH: https://roswell.github.io"
-  local driver; driver="$(launch_file)"
+  local driver
+  driver="$(beside cl-stack-code-launch.lisp)" || return 2
   [[ -d "${CL_REPOSITORY_DEST:-$HOME/.cl-repository-client}" ]] \
     || die "needs the cl-repository client: curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/install.sh | bash"
   # two images: install (with the cl-repository client), then dump (without
@@ -150,30 +153,22 @@ launch_build() {  # write $1
   rm -f "$1.registry"
 }
 
-build() {  # build $BIN once: under a lock, into a temporary file, then renamed
-  local lock="$BIN.lock" tmp="$BIN.tmp.$$"
-  mkdir -p "$(dirname "$BIN")"
-  until mkdir "$lock" 2>/dev/null; do
-    # a stale lock (a build killed mid-way) is older than half an hour
-    if [[ -n "$(find "$lock" -maxdepth 0 -mmin +30 2>/dev/null)" ]]; then rmdir "$lock" 2>/dev/null || true; continue; fi
-    echo "cl-stack-code: waiting for another build of $BIN" >&2
-    sleep 3
-  done
-  local status=0
+build_locked() {  # build_locked TMP: under the lock, into TMP, then renamed
   # REBUILD=1 (the executable did not start): unless another run rebuilt it meanwhile
-  if stale quiet || [[ "${FORCE_BUILD:-0}" == 1 ]] || { [[ "${REBUILD:-0}" == 1 ]] && ! probe; }; then
-    [[ "${REBUILD:-0}" == 1 ]] || echo "cl-stack-code: building $BIN (cl-stack-code $VERSION from ghcr.io; later starts are instant)" >&2
-    if launch_build "$tmp"; then
-      mv -f "$tmp" "$BIN"
-      if [[ -f "$tmp.natives" ]]; then mv -f "$tmp.natives" "$NATIVES"; else rm -f "$NATIVES"; fi
-    else
-      status=$?
-      echo "cl-stack-code: build failed (exit $status)" >&2
-    fi
-    rm -f "$tmp" "$tmp.natives"
-  fi
-  rmdir "$lock" 2>/dev/null || true
-  return $status
+  stale quiet || [[ "${FORCE_BUILD:-0}" == 1 ]] || { [[ "${REBUILD:-0}" == 1 ]] && ! probe; } || return 0
+  [[ "${REBUILD:-0}" == 1 ]] || echo "cl-stack-code: building $BIN (cl-stack-code $VERSION from ghcr.io; later starts are instant)" >&2
+  local status=0
+  in_background launch_build "$1" || status=$?
+  if [[ $status != 0 ]]; then echo "cl-stack-code: build failed (exit $status)" >&2; return $status; fi
+  mv -f "$1" "$BIN"
+  if [[ -f "$1.natives" ]]; then mv -f "$1.natives" "$NATIVES"; else rm -f "$NATIVES"; fi
+}
+
+build() {  # build $BIN once
+  local lib; lib="$(beside launcher-lock.sh)" || return 1
+  # shellcheck source=scripts/launcher-lock.sh
+  . "$lib"
+  with_build_lock cl-stack-code "$BIN" build_locked
 }
 
 prune() {  # delete the executables (and their sidecars) of other versions and Lisps, same providers
@@ -190,6 +185,24 @@ prune() {  # delete the executables (and their sidecars) of other versions and L
     [[ "$has" == "$suffix" ]] || continue
     rm -f "$f"
     if [[ "$f" == */"$name" ]]; then echo "removed $f"; fi
+  done
+  # the installed systems: systems-VERSION/, and systems/ of launchers before 0.22.0, which
+  # every executable without a tree of its version may use
+  local v tree old=""
+  for f in "$CACHE"/cl-stack-code-*; do
+    case "$f" in *.lisp|*.tmp.*|*.registry|*.natives|*.stamp|*.lock) continue ;; esac
+    [[ -f "$f" ]] || continue
+    v="${f##*/cl-stack-code-}"; [[ -d "$CACHE/systems-${v%%-*}" ]] || old=1
+  done
+  for tree in "$CACHE"/systems "$CACHE"/systems-*; do
+    [[ -d "$tree" ]] || continue
+    if [[ "$tree" == */systems ]]; then
+      [[ -z "$old" ]] || continue
+    else
+      v="${tree##*/systems-}"
+      [[ "$v" != "$VERSION" ]] && ! compgen -G "$CACHE/cl-stack-code-$v-*" >/dev/null || continue
+    fi
+    rm -rf "$tree"; echo "removed $tree"
   done
 }
 

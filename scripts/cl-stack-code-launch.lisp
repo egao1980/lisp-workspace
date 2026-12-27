@@ -17,7 +17,7 @@
 ;;;;   CL_STACK_CODE_VERSION  OCI tag (required; the launcher pins it)
 ;;;;   CL_STACK_CODE_REGISTRY the registry file install writes and dump reads
 ;;;;   CL_STACK_CODE_OUTPUT   executable path (dump)
-;;;;   CL_STACK_CODE_CACHE    cache directory; OCI installs go to <cache>/systems/
+;;;;   CL_STACK_CODE_CACHE    cache directory; OCI installs go to <cache>/systems-<version>/
 ;;;;   CL_STACK_CODE_NATIVES  file to list the foreign libraries the image reopens
 ;;;;   CL_STACK_CODE_COMPRESSION  the saved core (dump): auto (default: zstd when the
 ;;;;                          SBCL has :sb-core-compression), a zstd level, or no
@@ -43,49 +43,43 @@
   (or (env name) (error "~A is required" name)))
 
 (defun systems-tree ()
+  "The private tree of this version. One per version: an install keeps every
+installed copy that meets its dependents' floors, so in a tree shared with an
+older version a backend of last month met a protocol of today (#285)."
   (uiop:ensure-directory-pathname
-   (merge-pathnames "systems/" (uiop:ensure-directory-pathname
-                                (env "CL_STACK_CODE_CACHE"
-                                     (namestring (uiop:xdg-cache-home "cl-stack-code/")))))))
+   (merge-pathnames (format nil "systems-~A/" (required-env "CL_STACK_CODE_VERSION"))
+                    (uiop:ensure-directory-pathname
+                     (env "CL_STACK_CODE_CACHE"
+                          (namestring (uiop:xdg-cache-home "cl-stack-code/")))))))
 
-(defun %version< (a b)
-  (let ((pa (uiop:parse-version a)) (pb (uiop:parse-version b)))
-    (and pa pb (uiop:version< (format nil "~{~D~^.~}" pa) (format nil "~{~D~^.~}" pb)))))
+(defun provider-systems ()
+  "cl-stack-code/<name> for each name in CL_STACK_CODE_PROVIDERS."
+  (mapcar (lambda (name) (format nil "cl-stack-code/~A" name))
+          (remove "" (uiop:split-string (env "CL_STACK_CODE_PROVIDERS" "")
+                                        :separator '(#\Space #\, #\Tab))
+                  :test #'string=)))
 
-(defun newest-installed (systems name)
-  "The newest version directory of NAME under the private tree, or NIL."
-  (let ((dir (merge-pathnames (format nil "~A/" name) systems)))
-    (loop with best = nil
-          for sub in (ignore-errors (uiop:subdirectories dir))
-          for v = (car (last (pathname-directory sub)))
-          when (or (null best) (%version< best v)) do (setf best v)
-          finally (return best))))
-
-(defun dump-registry (systems client-dirs version)
-  "The source registry of the dump image. First the client's directories of
-the systems it loaded, except where the private tree has a newer version;
-then one tree per multi-version system of the private tree (cl-stack-code at
-VERSION, others the newest: cl-repo's PREFERRED-INSTALL-TREES); then the
-private tree."
-  (let ((kept (loop for (dir . systems-here) in client-dirs
-                    unless (some (lambda (pair)
-                                   (let ((newest (newest-installed systems (car pair))))
-                                     (and newest (cdr pair) (%version< (cdr pair) newest))))
-                                 systems-here)
-                      collect dir)))
-    `(:source-registry
-      (:also-exclude ".qlot")
-      (:also-exclude ".cl-repository")
-      ,@(mapcar (lambda (d) `(:directory ,d)) kept)
-      ,@(uiop:symbol-call :cl-repository-client/asdf-integration :preferred-install-trees
-                          systems `(("cl-stack-code" . ,version)))
-      (:tree ,(namestring systems))
-      :ignore-inherited-configuration)))
+(defun subsystem-dependencies (systems version)
+  "The names cl-stack-code/acp and the PROVIDER-SYSTEMS depend on, read from the
+cl-stack-code.asd installed under SYSTEMS."
+  (asdf:load-asd (merge-pathnames (format nil "cl-stack-code/~A/cl-stack-code.asd" version) systems))
+  (let ((names '()))
+    (labels ((visit (dep)
+               (cond ((atom dep)
+                      (unless (equal (asdf:primary-system-name dep) "cl-stack-code")
+                        (pushnew (string-downcase (string dep)) names :test #'equal)))
+                     ((eq (first dep) :version) (visit (second dep)))
+                     ((eq (first dep) :feature)
+                      (when (uiop:featurep (second dep)) (visit (third dep)))))))
+      (dolist (name (cons "cl-stack-code/acp" (provider-systems)))
+        (mapc #'visit (asdf:system-depends-on (asdf:find-system name)))))
+    (nreverse names)))
 
 (defun install-from-oci ()
-  "Install cl-stack-code and its closure into a private tree (never the shared
-cl-repository tree), then write the dump image's registry, which cannot see
-workspace checkouts."
+  "Install cl-stack-code and its closure into its private tree (never the shared
+cl-repository tree), then write the dump image's registry, which sees neither
+workspace checkouts nor the client's own copies. Nothing but the client is
+loaded here."
   (let ((client (uiop:ensure-directory-pathname
                  (env "CL_REPOSITORY_DEST"
                       (namestring (merge-pathnames ".cl-repository-client/" (user-homedir-pathname))))))
@@ -103,60 +97,28 @@ workspace checkouts."
     (asdf:load-system "cl-repository-client")
     (format *error-output* "~&cl-stack-code: registry HTTP via ~(~A~)~%"
             (progn (uiop:symbol-call :cl-oci-client/http :ensure-http-backend)
-                   (uiop:symbol-call :cl-oci-client/http :http-backend-kind)))
-    (let ((client-dirs                  ; ((dir (name . version) …) …)
-            (let ((table (make-hash-table :test 'equal)))
-              (dolist (name (asdf:registered-systems))
-                (let* ((sys (asdf:find-system name nil))
-                       (file (and sys (asdf:component-loaded-p name) (asdf:system-source-file sys))))
-                  (when file
-                    (asdf:register-immutable-system name)
-                    (push (cons (asdf:primary-system-name name) (asdf:component-version sys))
-                          (gethash (namestring (uiop:pathname-directory-pathname file)) table)))))
-              (loop for dir being the hash-keys of table using (hash-value v)
-                    collect (cons dir v)))))
-      (asdf:clear-source-registry)
-      (asdf:initialize-source-registry
-       `(:source-registry
-         ,@(mapcar (lambda (d) `(:directory ,(car d))) client-dirs)
-         (:tree ,(namestring systems))
-         :ignore-inherited-configuration))
-      (setf (symbol-value (find-symbol "*SYSTEMS-ROOT*" "CL-REPOSITORY-CLIENT/INSTALLER")) systems)
-      (uiop:symbol-call :cl-repo :add-registry "https://ghcr.io" :namespace "egao1980/cl-systems" :priority :prepend)
+              (uiop:symbol-call :cl-oci-client/http :http-backend-kind)))
+    (setf (symbol-value (find-symbol "*SYSTEMS-ROOT*" "CL-REPOSITORY-CLIENT/INSTALLER")) systems)
+    (uiop:symbol-call :cl-repo :add-registry "https://ghcr.io" :namespace "egao1980/cl-systems" :priority :prepend)
+    (flet ((install (with)
+             ;; → the source registry of a fresh image with the whole closure
+             (nth-value 1 (uiop:symbol-call :cl-repo :ensure-systems "cl-stack-code" :version version
+                                            :with with :default-source :oci :for-image :fresh))))
       ;; swank / slynk are install roots only: --lisp-image spawn starts images
-      ;; that load them with ASDF from this tree. Loading cl-stack-code here
-      ;; may fail when it needs a newer copy of a system the client runs
-      ;; ("does not match version"): what counts is the install, the dump
-      ;; image loads it.
-      (handler-case
-          (uiop:symbol-call :cl-repo :load-system "cl-stack-code" :version version :default-source :oci
-                                                        :with (list "swank" "slynk"))
-        (error (e)
-          (format *error-output* "~&cl-stack-code: not loaded in the install image (~A)~%" e)))
-      (unless (uiop:directory-exists-p
-               (merge-pathnames (format nil "cl-stack-code/~A/" version) systems))
-        (error "cl-stack-code ~A could not be installed from ghcr.io/egao1980/cl-systems" version))
-      ;; cl-stack-code/acp (--acp) has deps of its own (acp-protocol,
-      ;; acp-backend-stdio) that the core does not pull in
-      ;; (egao1980/cl-stack-code#38).
-      ;; CL_STACK_CODE_PROVIDERS (e.g. "llama-cpp vllm-cpp"): the optional
-      ;; in-process provider systems (cl-stack-code#80), installed only, never
-      ;; dumped: the binary loads one when a model designator names it.
-      (uiop:symbol-call :cl-repo :ensure-system-dependencies "cl-stack-code"
-                        :with (cons "cl-stack-code/acp" (provider-systems))
-                        :also-tests nil :default-source :oci)
-      (with-open-file (out registry-file :direction :output :if-exists :supersede)
-        (with-standard-io-syntax
-          (let ((*print-readably* nil))
-            (prin1 (dump-registry systems client-dirs version) out)
-            (terpri out)))))))
-
-(defun provider-systems ()
-  "cl-stack-code/<name> for each name in CL_STACK_CODE_PROVIDERS."
-  (mapcar (lambda (name) (format nil "cl-stack-code/~A" name))
-          (remove "" (uiop:split-string (env "CL_STACK_CODE_PROVIDERS" "")
-                                        :separator '(#\Space #\, #\Tab))
-                  :test #'string=)))
+      ;; that load them with ASDF from this tree.
+      (let ((with (list "swank" "slynk")))
+        (install with)
+        ;; The install resolves the primary system. cl-stack-code/acp (--acp) has
+        ;; deps of its own (acp-protocol, acp-backend-stdio,
+        ;; egao1980/cl-stack-code#38), and so have the optional in-process
+        ;; providers (cl-stack-code#80), which are installed only, never dumped:
+        ;; the binary loads one when a model designator names it.
+        (let ((registry (install (append with (subsystem-dependencies systems version)))))
+          (with-open-file (out registry-file :direction :output :if-exists :supersede)
+            (with-standard-io-syntax
+                (let ((*print-readably* nil))
+                  (prin1 registry out)
+                  (terpri out)))))))))
 
 (defun core-compression ()
   "The :compression argument for the saved core, from CL_STACK_CODE_COMPRESSION:

@@ -24,7 +24,8 @@ PORT="$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, Loc
 export LISP_MCP_STATE_DIR="$T/state" LISP_MCP_PORT="$PORT" LISP_MCP_BIN="$T/fake-lisp-mcp"
 export LISP_MCP_VERSION=9.9.9 LISP_MCP_START_TIMEOUT=20 LISP_MCP_ROOT="$T/project"
 export LISP_MCP_SERVER_ROOTS="$T/x1:$T/x2"
-unset LISP_MCP_SOURCE
+unset LISP_MCP_SOURCE LISP_MCP_INDEX_CACHE LISP_MCP_ORPHAN_TIMEOUT
+export XDG_CACHE_HOME="$T/cache"
 mkdir -p "$T/project"
 
 # The fake: records each start, then answers every request with its version.
@@ -53,6 +54,8 @@ check "three starts at once start one server" bash -c "[[ \$(wc -l <'$T/starts' 
 check "the server gets --transport http, the port and the token file" \
   grep -q -- "--transport http --host 127.0.0.1 --port $PORT .*--token-file $T/state/token --log $T/state/server.log" "$T/starts"
 check "LISP_MCP_SERVER_ROOTS: one --root each, after the first" grep -q -- "--root $T/x1 --root $T/x2 --token-file" "$T/starts"
+check "the code index is kept in the cache directory" grep -q -- "--index-cache $T/cache/lisp-mcp/index" "$T/starts"
+check "images of ended sessions are stopped after 4 h" grep -q -- "--orphan-timeout 14400" "$T/starts"
 check "token file is 0600" bash -c "[[ \$(ls -l '$T/state/token' | cut -c1-10) == -rw------- ]]"
 check "token is 64 hex digits" grep -Eq '^[0-9a-f]{64}$' "$T/state/token"
 check "status says up" bash -c "'$L' server status | grep -q 'lisp-mcp 9.9.9: up'"
@@ -72,7 +75,11 @@ check "stop" bash -c "'$L' server stop | grep -q stopped"
 check "status after stop says down" bash -c "! '$L' server status >/dev/null"
 sleep 0.5
 echo 999999 >"$T/state/server.pid"
+export LISP_MCP_INDEX_CACHE=off LISP_MCP_ORPHAN_TIMEOUT=off
 check "a stale pid file is replaced on start" bash -c "'$L' server start >/dev/null && [[ \$(wc -l <'$T/starts' | tr -d ' ') == 2 ]]"
+check "LISP_MCP_INDEX_CACHE=off: no index on disk" bash -c "! tail -1 '$T/starts' | grep -q -- --index-cache"
+check "LISP_MCP_ORPHAN_TIMEOUT=off: images are kept" bash -c "! tail -1 '$T/starts' | grep -q -- --orphan-timeout"
+unset LISP_MCP_INDEX_CACHE LISP_MCP_ORPHAN_TIMEOUT
 check "headers while up print only JSON" bash -c "'$L' server headers | head -c1 | grep -q '{'"
 "$L" server stop >/dev/null
 

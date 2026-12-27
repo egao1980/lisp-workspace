@@ -20,5 +20,6 @@ Explore and debug through the `lisp-image` MCP server. Workflow: skill **lisp-li
 - **After an edit** recompile only the changed forms: `repl-compile` with `path` + `locator` (or the edit's `compile: true` where the server has both groups). No sbcl restart, no `sbcl --eval` / `cl-repo test` / ros script per change.
 - **On an error** use the debugger state that comes back: `debug-backtrace`, `debug-frame-locals`, `debug-eval-in-frame`, `debug-invoke-restart`. No re-runs with print statements.
 - **Long calls** become job `jN`: `job-wait` / `job-status`. Never start the same call again. Cut-short result `oN`: `output-read`, no re-run.
+- **Images do not last.** The shared server stops the images of an ended session 4 hours after its last call (a session ends when the client closes it or after an hour without a call). A running job is let finish, for a day at most. Keep what matters in files: code in the sources, data and results on disk, not only in the image. `LISP_MCP_ORPHAN_TIMEOUT` changes the time.
 - **Final check only:** a fresh image or the cl-repo CLI (clean load, test-op, CI parity). Name it as the final check.
 - **Subagent briefs** that touch Lisp repeat this rule.

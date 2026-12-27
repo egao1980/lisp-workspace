@@ -23,7 +23,7 @@ $Port = $probe.LocalEndpoint.Port; $probe.Stop()
 
 $env:LISP_MCP_STATE_DIR = "$T/state"; $env:LISP_MCP_PORT = "$Port"; $env:LISP_MCP_VERSION = '9.9.9'
 $env:LISP_MCP_START_TIMEOUT = '20'; $env:LISP_MCP_ROOT = "$T/project"; $env:LISP_MCP_SOURCE = $null
-$env:LISP_MCP_SERVER_ROOTS = "$T\x1;$T\x2"
+$env:LISP_MCP_SERVER_ROOTS = "$T\x1;$T\x2"; $env:LISP_MCP_INDEX_CACHE = $null; $env:LISP_MCP_ORPHAN_TIMEOUT = $null; $env:XDG_CACHE_HOME = "$T\cache"
 $env:FAKE_VERSION = '9.9.9'; $env:FAKE_PORT = "$Port"; $env:FAKE_STARTS = "$T/starts"; $env:FAKE_HANG = "$T/hang"
 
 # The fake: records each start, then answers every request with its version. A .cmd shim, so
@@ -61,6 +61,8 @@ try {
     (Get-Content -LiteralPath "$T/starts" -Raw).Contains("--transport http --host 127.0.0.1 --port $Port --root ") -and
     (Get-Content -LiteralPath "$T/starts" -Raw).Contains("--token-file $T\state\token --log $T\state\server.log") }
   Check 'LISP_MCP_SERVER_ROOTS: one --root each, after the first' { (Get-Content -LiteralPath "$T/starts" -Raw).Contains("--root $T\x1 --root $T\x2 --token-file") }
+  Check 'the code index is kept in the cache directory' { (Get-Content -LiteralPath "$T/starts" -Raw).Contains("--index-cache $T\cache\lisp-mcp\index") }
+  Check 'images of ended sessions are stopped after 4 h' { (Get-Content -LiteralPath "$T/starts" -Raw).Contains('--orphan-timeout 14400') }
   Check 'token is readable by its owner only' {
     $acl = Get-Acl -LiteralPath "$T/state/token"
     $acl.AreAccessRulesProtected -and @($acl.Access).Count -eq 1 -and
@@ -86,7 +88,11 @@ try {
   Check 'the fake is gone (stop ends the process tree)' { -not (Get-Process pwsh -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*$T*fake.ps1*" }) }
   Start-Sleep -Milliseconds 500
   [IO.File]::WriteAllText("$T/state/server.pid", "999999`n")
+  $env:LISP_MCP_INDEX_CACHE = 'off'; $env:LISP_MCP_ORPHAN_TIMEOUT = 'off'
   Check 'a stale pid file is replaced on start' { (Invoke-L server start).Code -eq 0 -and (Get-Starts) -eq 2 }
+  Check 'LISP_MCP_INDEX_CACHE=off: no index on disk' { -not (Get-Content -LiteralPath "$T/starts" -Tail 1).Contains('--index-cache') }
+  Check 'LISP_MCP_ORPHAN_TIMEOUT=off: images are kept' { -not (Get-Content -LiteralPath "$T/starts" -Tail 1).Contains('--orphan-timeout') }
+  $env:LISP_MCP_INDEX_CACHE = $null; $env:LISP_MCP_ORPHAN_TIMEOUT = $null
   Check 'headers while up print only JSON' { (Invoke-L server headers).Out.StartsWith('{') }
   $null = Invoke-L server stop
 

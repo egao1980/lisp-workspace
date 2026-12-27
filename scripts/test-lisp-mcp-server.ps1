@@ -24,13 +24,18 @@ $Port = $probe.LocalEndpoint.Port; $probe.Stop()
 $env:LISP_MCP_STATE_DIR = "$T/state"; $env:LISP_MCP_PORT = "$Port"; $env:LISP_MCP_VERSION = '9.9.9'
 $env:LISP_MCP_START_TIMEOUT = '20'; $env:LISP_MCP_ROOT = "$T/project"; $env:LISP_MCP_SOURCE = $null
 $env:LISP_MCP_SERVER_ROOTS = "$T\x1;$T\x2"; $env:LISP_MCP_INDEX_CACHE = $null; $env:LISP_MCP_ORPHAN_TIMEOUT = $null; $env:XDG_CACHE_HOME = "$T\cache"
-$env:FAKE_VERSION = '9.9.9'; $env:FAKE_PORT = "$Port"; $env:FAKE_STARTS = "$T/starts"; $env:FAKE_HANG = "$T/hang"
+$env:FAKE_VERSION = '9.9.9'; $env:FAKE_PORT = "$Port"; $env:FAKE_STARTS = "$T/starts"; $env:FAKE_HANG = "$T/hang"; $env:FAKE_IMAGE = "$T/image"
 
 # The fake: records each start, then answers every request with its version. A .cmd shim, so
 # it starts the way an executable does (ShellExecute).
 [IO.File]::WriteAllText("$T/fake.ps1", @'
 Add-Content -LiteralPath $env:FAKE_STARTS -Value "start $($args -join ' ')"
 if ($env:FAKE_CRASH) { [Console]::Error.WriteLine('fake: cannot open the log'); exit 1 }
+if ($env:FAKE_IMAGE) {   # an image as repl-spawn starts it: a wrapper that ends by itself once its parent is gone, and the Lisp below it
+  $i = [Diagnostics.ProcessStartInfo]::new($env:ComSpec, '/d /c "start /b ping.exe -n 300 127.0.0.1 >nul & set /p x="')
+  $i.UseShellExecute = $false; $i.CreateNoWindow = $true; $i.RedirectStandardInput = $true
+  $wrapper = [Diagnostics.Process]::Start($i); Set-Content -LiteralPath $env:FAKE_IMAGE -Value $wrapper.Id
+}
 Start-Sleep -Milliseconds 500   # a real start takes a moment: the racers must wait, not start more
 $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, [int]$env:FAKE_PORT); $l.Start()
 while ($true) {
@@ -83,9 +88,13 @@ try {
   Check 'and nothing was started or stopped' { (Get-Starts) -eq 1 -and (Invoke-L server status).Code -eq 0 }
 
   # stop, then a stale pid file
+  $wrapper = [int](Get-Content -LiteralPath "$T/image")
+  $image = Get-CimInstance Win32_Process -Filter "ParentProcessId=$wrapper AND Name='PING.EXE'" | ForEach-Object { [Diagnostics.Process]::GetProcessById($_.ProcessId) }
   Check 'stop' { (Invoke-L server stop).Out.Contains('stopped') }
   Check 'status after stop says down' { (Invoke-L server status).Code -ne 0 }
   Check 'the fake is gone (stop ends the process tree)' { -not (Get-Process pwsh -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*$T*fake.ps1*" }) }
+  Check 'and so are its images, below a wrapper that ends by itself' { $image -and $image.WaitForExit(2000) }
+  $env:FAKE_IMAGE = $null
   Start-Sleep -Milliseconds 500
   [IO.File]::WriteAllText("$T/state/server.pid", "999999`n")
   $env:LISP_MCP_INDEX_CACHE = 'off'; $env:LISP_MCP_ORPHAN_TIMEOUT = 'off'
@@ -132,6 +141,7 @@ try {
       "$o".StartsWith('{') -and (Get-Content -LiteralPath "$T/err" -Raw).Contains('did not come up') }
   } finally { $held.Stop() }
 } finally {
+  if ($image -and -not $image.HasExited) { $image.Kill() }
   if (Test-Path -LiteralPath "$T/state/server.pid") { try { [Diagnostics.Process]::GetProcessById([int](Get-Content -LiteralPath "$T/state/server.pid")).Kill($true) } catch { } }
   Get-Process pwsh -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*$T*" } | ForEach-Object { try { $_.Kill($true) } catch { } }
   Remove-Item -Recurse -Force -LiteralPath $T -ErrorAction SilentlyContinue

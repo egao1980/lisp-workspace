@@ -402,10 +402,21 @@ function Start-ServerInBackground {   # `server start` in a hidden pwsh that hol
   $null = Start-Process -FilePath $pwsh -WindowStyle Hidden -ArgumentList (ConvertTo-ArgLine @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath, 'server', 'start', '--log-errors'))
 }
 
+function Get-ProcessTree([int]$Id) {   # $Id and what it started, as Process objects
+  $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate)
+  $tree = @($all | Where-Object ProcessId -EQ $Id)
+  for ($i = 0; $i -lt $tree.Count; $i++) {   # one older than its "parent" has a reused parent id
+    $p = $tree[$i]; $tree += @($all | Where-Object { $_.ParentProcessId -eq $p.ProcessId -and $_.CreationDate -ge $p.CreationDate })
+  }
+  foreach ($p in $tree) { try { [Diagnostics.Process]::GetProcessById($p.ProcessId) } catch { } }
+}
+
 function Stop-Server {
   if (-not (Test-PidAlive)) { Remove-Item -Force -LiteralPath $SPid -ErrorAction SilentlyContinue; 'lisp-mcp: not running'; return 0 }
   $id = Get-ServerPid
-  try { [Diagnostics.Process]::GetProcessById($id).Kill($true) } catch { }
+  # the tree is read first: Kill($true) goes from the top down, and an image's ros.exe ends by itself
+  # once the one above it is gone, so its Lisp was not found and lived on for a minute
+  foreach ($p in @(Get-ProcessTree $id)) { try { $p.Kill() } catch { } }
   for ($i = 0; $i -lt 40 -and (Test-PidAlive); $i++) { Start-Sleep -Milliseconds 250 }
   Remove-Item -Force -LiteralPath $SPid, $SExit -ErrorAction SilentlyContinue   # asked for: no crash to tell of
   Write-Note "stopped pid $id"

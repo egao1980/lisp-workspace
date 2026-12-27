@@ -32,6 +32,7 @@ claude mcp add lisp-mcp -- ros +Q -- "$PWD/lisp-mcp/roswell/lisp-mcp.ros" --root
 #        --spawn slynk|swank | --attach host:port [--backend swank]
 #        --tools GROUPS (or LISP_MCP_TOOLS)
 #        --read-root DIR (≥ 0.30.0, repeatable) | --index-cache DIR (≥ 0.29.0, or LISP_MCP_INDEX_CACHE)
+#        --skip NAME-OR-PATH (≥ 0.36.0, repeatable): a directory the index leaves out, such as a tree of containers or CI slots
 ```
 
 - `--index-cache DIR` (off by default; the launcher sets none): the code index of each root lives in one file in DIR, so a restart does not re-read every file. A header mismatch (version, Lisp, root) just rebuilds it.

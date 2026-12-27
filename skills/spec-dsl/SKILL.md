@@ -84,7 +84,7 @@ Names mangle deterministically: kebab → `camelCase` (vars, consts, ops, params
 
 - Golden emit: `tests/fixtures/<spec>.qnt` `string=` to `(emit-to-string spec)`; regenerate with `emit`, never by hand.
 - Frozen traces: `(simulate … :seed N)` → `spec-protocol.itf:write-itf` into `tests/fixtures/*.itf.json`; replay in CI without Node (skill **spec-mbt-conformance**). Keep a trace from a deliberately broken variant to prove divergence is detected.
-- Gate: `(unless (quint-available-p) (skip "quint not installed"))`; Java-dependent (`verify`, `compile :tlaplus`) on `(java-available-p)`.
+- Gate: `(unless (quint-available-p) (skip "quint not installed"))`; `verify` and `compile :tlaplus` on `(verify-available-p)` (0.3.0: quint, Java, and not Windows, where quint cannot start Apalache).
 - Local OCI run: `CL_REPO_SYSTEM=spec-protocol CL_SOURCE_REGISTRY="$PWD/spec-protocol//:" sbcl --load .lisp-workspace/scripts/oci-test-system.lisp`. Pin API-bearing deps with `(:version "cl-stack-pathlib" "0.3.0")`; a stale older version in `~/.local/share/cl-repository/systems/` shadows the pin locally — delete it.
 - Table tests: `deftest-parametrize` rows are **evaluated** — quote symbols.
 

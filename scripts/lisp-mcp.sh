@@ -28,6 +28,13 @@
 # executable itself does), the launcher runs `$BIN --version` once with a
 # timeout; an executable that no longer starts (an SBCL runtime after an OS
 # update, a truncated file) is rebuilt once (issue #199).
+#
+# Host Lisp (issue #306): LISP_MCP_HOST_LISP, else the first line of
+# ${XDG_CONFIG_HOME:-~/.config}/lisp-mcp/host-lisp, is the absolute path of a
+# Miser executable that runs the server, or "roswell" (default: Roswell's
+# default Lisp). A path that is no Miser gets a note and Roswell's Lisp. Each
+# host has its own executable, so going back needs no build. Roswell's Lisp
+# still installs the packages, and repl-spawn starts the same Lisps as before.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,7 +43,24 @@ WORKSPACE="$(cd "$HERE/../.." && pwd)"
 . "$HERE/launcher-lock.sh"
 VERSION="${LISP_MCP_VERSION:-0.34.1}"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/lisp-mcp"
-BIN="${LISP_MCP_BIN:-$CACHE/lisp-mcp-$VERSION}"
+
+MISER="" MISER_KEY=""
+find_host() {  # sets MISER, the executable that hosts the server (empty: Roswell's Lisp), and MISER_KEY
+  local host="${LISP_MCP_HOST_LISP:-}" file="${XDG_CONFIG_HOME:-$HOME/.config}/lisp-mcp/host-lisp" why="" said=""
+  if [[ -z "$host" && -f "$file" ]]; then IFS= read -r host <"$file" || true; fi
+  [[ -n "$host" && "$host" != roswell ]] || return 0
+  if [[ "$host" != /* ]]; then why="not an absolute path"
+  elif [[ ! -f "$host" || ! -x "$host" ]]; then why="no such executable"
+  else
+    said="$("$host" --version 2>/dev/null </dev/null | head -n 1)" || said=""
+    [[ "$said" == "miser "?* ]] || why="not a Miser executable"
+  fi
+  if [[ -n "$why" ]]; then echo "lisp-mcp: host Lisp $host: $why; using Roswell's Lisp" >&2; return 0; fi
+  MISER="$host" MISER_KEY="$(printf '%s' "$said" | tr -c 'A-Za-z0-9.+_-' -)"
+}
+[[ -n "${LISP_MCP_BIN:-}" ]] || find_host
+
+BIN="${LISP_MCP_BIN:-$CACHE/lisp-mcp-$VERSION${MISER_KEY:+-$MISER_KEY}}"
 STAMP="$BIN.stamp"
 REGISTRY="$CACHE/registry-$VERSION.sexp"   # the private tree's ASDF source registry, written by the install step
 SOURCE="${LISP_MCP_SOURCE:-oci}"
@@ -52,6 +76,7 @@ ros_config() {  # ros_config KEY: a Roswell setting, read from its config file (
 
 lisp_key() {  # the Roswell default Lisp and its version, e.g. sbcl-bin-2.6.11
   local impl ver
+  [[ -z "$MISER" ]] || { echo "$MISER_KEY"; return 0; }
   impl="$(ros_config default.lisp)"; impl="${impl:-sbcl-bin}"
   ver="$(ros_config "$impl.version")"
   # "system" is whatever sbcl is on PATH; --version is answered by the runtime alone
@@ -90,7 +115,7 @@ probe() {  # does $BIN start? `--version`, stdin closed; its stderr goes to $PRO
 lisp() {  # lisp ACTION: one Lisp process running lisp-mcp-launch.lisp
   LISP_MCP_ACTION="$1" LISP_MCP_SOURCE="$SOURCE" LISP_MCP_VERSION="$VERSION" LISP_MCP_REGISTRY="$REGISTRY" \
     LISP_MCP_OUTPUT="${OUTPUT:-$BIN}" LISP_MCP_WORKSPACE="$WORKSPACE" LISP_MCP_ARGS="${JOINED:-}" LISP_MCP_CACHE="$CACHE" \
-    ros +Q run -- --dynamic-space-size 4096 --non-interactive --load "$HERE/lisp-mcp-launch.lisp"
+    LISP_MCP_MISER="$MISER" ros +Q run -- --dynamic-space-size 4096 --non-interactive --load "$HERE/lisp-mcp-launch.lisp"
 }
 
 launch() {  # launch ACTION [args...]; ACTION build writes $OUTPUT (default $BIN)
@@ -108,9 +133,11 @@ launch() {  # launch ACTION [args...]; ACTION build writes $OUTPUT (default $BIN
 }
 
 exec_lisp() {  # the last process: it serves on this shell's stdin / stdout, or writes the executable
+  local command=(ros +Q run -- --dynamic-space-size 4096 --non-interactive --load)
+  [[ -z "$MISER" ]] || command=("$MISER" --)
   LISP_MCP_ACTION="$1" LISP_MCP_SOURCE="$SOURCE" LISP_MCP_VERSION="$VERSION" LISP_MCP_REGISTRY="$REGISTRY" \
     LISP_MCP_OUTPUT="${OUTPUT:-$BIN}" LISP_MCP_WORKSPACE="$WORKSPACE" LISP_MCP_ARGS="${JOINED:-}" LISP_MCP_CACHE="$CACHE" \
-    exec ros +Q run -- --dynamic-space-size 4096 --non-interactive --load "$HERE/lisp-mcp-launch.lisp"
+    exec "${command[@]}" "$HERE/lisp-mcp-launch.lisp"
 }
 
 build_locked() {  # build_locked TMP: under the lock, into TMP, then renamed

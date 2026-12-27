@@ -24,7 +24,14 @@
 ;;;; lisp-mcp.sh runs `ros +Q run`: no Quicklisp in the image (roswell's -Q, and a
 ;;;; plain `ros run`, load it), so ASDF is required here.
 
-(require :asdf)
+#-miser (require :asdf)
+
+#+miser
+(progn
+  ;; the FFI module first: with ASDF there, REQUIRE would look for it in the
+  ;; user's whole source registry
+  (require "miser-ffi")
+  (require "asdf"))
 
 (setf *debugger-hook*
       (lambda (c h)
@@ -59,6 +66,21 @@
   "Systems installed next to lisp-mcp in its private tree that the server does
 not load at start: repl-spawn images load swank / slynk with ASDF from this
 tree, and the server looks the others up when a call or an option asks for one.")
+
+(defparameter *host-features*
+  (let ((miser (env "LISP_MCP_MISER")))
+    (and miser
+         (remove-if-not #'keywordp
+                        (uiop:run-program (list miser "--eval" "(progn (require \"asdf\") (prin1 *features*))")
+                                          :output :form))))
+  "In the install step, the *FEATURES* of the Miser that will load the server
+(LISP_MCP_MISER, #306), else NIL: this Lisp and that one share the private tree,
+so it gets the dependencies of both.")
+
+(defun some-lisp-featurep (expression)
+  "True when a Lisp that uses the private tree has the features of EXPRESSION."
+  (or (uiop:featurep expression)
+      (and *host-features* (uiop:featurep expression *host-features*))))
 
 (defun load-from-checkouts ()
   "Load lisp-mcp from the workspace checkouts. Everything else (third-party
@@ -209,7 +231,13 @@ process (step 2, LOAD-FROM-REGISTRY)."
     (uiop:symbol-call :cl-repo :add-registry "https://ghcr.io" :namespace "egao1980/cl-systems" :priority :prepend)
     ;; The client skips what its own image has loaded (usocket, cffi, ...): the
     ;; server's image has none of that, so everything goes into the private tree.
-    (progv (list (find-symbol "*PROTECT-LOADED-SYSTEMS*" "CL-REPOSITORY-CLIENT/PROTECTED-SYSTEMS")) (list nil)
+    (progv (list (find-symbol "*PROTECT-LOADED-SYSTEMS*" "CL-REPOSITORY-CLIENT/PROTECTED-SYSTEMS")
+                 (uiop:find-symbol* '#:*target-lisps* :cl-repository-client/target-lisps))
+        (list nil
+              (and *host-features*
+                   (list (uiop:symbol-call :cl-repository-client/target-lisps '#:running-target)
+                         (uiop:symbol-call :cl-repository-client/target-lisps '#:make-target
+                                           "miser" *host-features* '("asdf" "uiop")))))
       (uiop:symbol-call :cl-repo :ensure-systems "lisp-mcp" :version version :default-source :oci
                         :with *install-roots*)
       (let ((http (http-dependencies systems version)))
@@ -283,7 +311,7 @@ among them. Nothing is loaded: the .asd files are read."
                (cond ((consp dependency)
                       (case (first dependency)
                         (:version (visit (second dependency)))
-                        (:feature (when (uiop:featurep (second dependency)) (visit (third dependency))))
+                        (:feature (when (some-lisp-featurep (second dependency)) (visit (third dependency))))
                         (:require (pushnew (string-downcase (string (second dependency))) contribs
                                            :test #'equal))))
                      (t (let ((name (string-downcase (string dependency))))
@@ -300,11 +328,12 @@ among them. Nothing is loaded: the .asd files are read."
     (values (nreverse systems) (sort contribs #'string<))))
 
 (defun preload-contribs ()
-  "Load the SBCL contribs that the systems the server may load later need. A
-saved executable has no SBCL_HOME: `(require :sb-cltl2)` would fail in it."
+  "Load the contribs (SBCL's, Miser's modules) that the systems the server may
+load later need. A saved executable has no SBCL_HOME: `(require :sb-cltl2)`
+would fail in it."
   (dolist (name (nth-value 1 (dependency-closure (list* "lisp-mcp/http" *install-roots*))))
-    (format *error-output* "~&lisp-mcp: the image takes the SBCL contrib ~A~%" name)
-    (require (string-upcase name))))
+    (format *error-output* "~&lisp-mcp: the image takes the contrib ~A~%" name)
+    (require #+miser name #-miser (string-upcase name))))
 
 (defparameter *registry*
   (let ((*standard-output* *error-output*)
@@ -332,13 +361,49 @@ no / 0 = none. NIL whenever the Lisp lacks :sb-core-compression."
   (let ((raw (env "LISP_MCP_ARGS")))
     (and raw (uiop:split-string raw :separator (list (code-char 31))))))
 
+#+miser
+(defun reopen-libraries ()
+  "A saved Miser image starts with its foreign libraries closed: CFFI opens the
+ones it had by the same paths. Not cl-stack-ssl's: its own start hook has
+opened them by now, and closing them again would bind the TLS functions to the
+system LibreSSL. The same as cl-repository's roswell/miser-host.lisp."
+  (when (find-package "CFFI")
+    (let ((open (and (find-package "CL-STACK-SSL/PATHS")
+                     (uiop:symbol-call :cl-stack-ssl/paths '#:overlay-libraries))))
+      (uiop:symbol-call :cffi '#:reload-foreign-libraries
+                        :test (lambda (name)
+                                (and (uiop:symbol-call :cffi '#:foreign-library-loaded-p name)
+                                     (not (member name open))))))))
+
+(defun save-server (output registry)
+  "Write this image to OUTPUT, an executable that serves with its command line.
+DUMP-IMAGE clears ASDF's configuration and the restored image re-initializes
+the *default* registry: REGISTRY is put back, or the server cannot find swank /
+slynk and the optional backends in the private tree."
+  (flet ((serve (args)
+           (asdf:initialize-source-registry registry)
+           (uiop:symbol-call :lisp-mcp :main :args args)))
+    #+miser
+    (progn
+      (uiop:call-image-dump-hook)
+      (miser-exe:save-executable output
+                                 :toplevel (lambda ()
+                                             (reopen-libraries)
+                                             (uiop:call-image-restore-hook)
+                                             (serve (miser-sys:program-arguments))
+                                             (uiop:quit 0))))
+    #-miser
+    (let ((compression (core-compression)))
+      (format *error-output* "~&lisp-mcp: core compression ~A~%"
+              (cond ((null compression) "off")
+                    ((eq compression t) "zstd")
+                    (t (format nil "zstd level ~D" compression))))
+      (setf uiop:*image-entry-point* (lambda () (serve (uiop:command-line-arguments))))
+      (apply #'uiop:dump-image output :executable t
+             (and compression (list :compression compression))))))
+
 (if (string-equal (env "LISP_MCP_ACTION" "serve") "build")
-    (let ((output (or (env "LISP_MCP_OUTPUT") (error "LISP_MCP_OUTPUT is required to build")))
-          ;; DUMP-IMAGE clears ASDF's configuration and the restored image
-          ;; re-initializes the *default* registry: put this one back, or the
-          ;; server cannot find swank / slynk and the optional backends in the
-          ;; private tree.
-          (registry *registry*))
+    (let ((output (or (env "LISP_MCP_OUTPUT") (error "LISP_MCP_OUTPUT is required to build"))))
       (ensure-directories-exist output)
       (let ((*standard-output* *error-output*))
         (preload-contribs))
@@ -352,17 +417,7 @@ no / 0 = none. NIL whenever the Lisp lacks :sb-core-compression."
                   (uiop:symbol-call :cffi :foreign-library-name lib)
                   (uiop:symbol-call :cffi :foreign-library-pathname lib))))
       (format *error-output* "~&lisp-mcp: writing ~A~%" output)
-      (setf uiop:*image-entry-point*
-            (lambda ()
-              (asdf:initialize-source-registry registry)
-              (uiop:symbol-call :lisp-mcp :main :args (uiop:command-line-arguments))))
-      (let ((compression (core-compression)))
-        (format *error-output* "~&lisp-mcp: core compression ~A~%"
-                (cond ((null compression) "off")
-                      ((eq compression t) "zstd")
-                      (t (format nil "zstd level ~D" compression))))
-        (apply #'uiop:dump-image output :executable t
-               (and compression (list :compression compression)))))
+      (save-server output *registry*))
     (progn
       (uiop:symbol-call :lisp-mcp :main :args (server-args))
       (uiop:quit 0)))

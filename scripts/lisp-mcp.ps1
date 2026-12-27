@@ -21,6 +21,8 @@
 # A sidecar stamp ($BIN.stamp) records the Lisp, OS release, arch and cl-repo client the
 # executable last started under; when one changes, `$BIN --version` runs once with a timeout
 # and an executable that no longer starts is rebuilt once (lisp-workspace#199).
+# The host setting of lisp-mcp.sh (LISP_MCP_HOST_LISP, issue #306) is not here: Miser as
+# the server's Lisp is for macOS and Linux.
 # On Windows the executable is lisp-mcp-<version>.exe; a running one is renamed aside, not
 # overwritten, when a build replaces it.
 

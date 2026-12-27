@@ -16,7 +16,7 @@ if (-not $IsWindows -or -not $csc) { 'skipped: needs Windows and the .NET Framew
 
 $saved = @{}
 foreach ($n in 'HOME', 'XDG_CACHE_HOME', 'FAKE_LOG', 'LISP_MCP_BIN', 'LISP_MCP_SOURCE', 'CL_STACK_CODE_BIN', 'CL_REPOSITORY_DEST', 'ROSWELL_HOME',
-  'LISP_MCP_VERSION', 'CL_STACK_CODE_VERSION', 'FAKE_BAD_BUILD', 'LISP_MCP_COMPRESSION', 'CL_STACK_CODE_COMPRESSION', 'FAKE_EXES', 'CL_STACK_CODE_PROVIDERS') {
+  'LISP_MCP_VERSION', 'CL_STACK_CODE_VERSION', 'FAKE_BAD_BUILD', 'LISP_MCP_COMPRESSION', 'CL_STACK_CODE_COMPRESSION', 'LISP_MCP_HEAP_MB', 'FAKE_EXES', 'CL_STACK_CODE_PROVIDERS') {
   $saved[$n] = [Environment]::GetEnvironmentVariable($n); [Environment]::SetEnvironmentVariable($n, $null)
 }
 $env:HOME = "$T/home"; $env:XDG_CACHE_HOME = "$T/cache"; $env:FAKE_LOG = "$T/log"; $env:FAKE_EXES = "$T/exes"
@@ -49,7 +49,7 @@ if ($env:CL_STACK_CODE_PHASE -ceq 'dump') { $out = $env:CL_STACK_CODE_OUTPUT }
 if ($env:CL_STACK_CODE_PHASE -ceq 'install') { exit 0 }
 if ($env:LISP_MCP_ACTION -ceq 'install') { exit 0 }   # lisp-mcp step 1 (install with the client)
 if (-not $out) { [Console]::Error.WriteLine('fake ros: unexpected call'); exit 3 }
-Add-Content -LiteralPath $env:FAKE_LOG -Value "build compression=$($env:LISP_MCP_COMPRESSION)$($env:CL_STACK_CODE_COMPRESSION)"
+Add-Content -LiteralPath $env:FAKE_LOG -Value "build compression=$($env:LISP_MCP_COMPRESSION)$($env:CL_STACK_CODE_COMPRESSION) args=$args"
 $exe = if ($env:FAKE_BAD_BUILD -ceq '1') { 'bad.exe' } else { 'good.exe' }
 Copy-Item -Force -LiteralPath (Join-Path $env:FAKE_EXES $exe) -Destination $out
 exit 0
@@ -119,7 +119,7 @@ function Run-Case([string]$Name, [string]$Launcher, [string]$Bin, [string[]]$Ext
 
 try {
   # lisp-mcp passes --root; give one so its output is predictable
-  Run-Case 'lisp-mcp' (Join-Path $Here 'lisp-mcp.ps1') "$T/cache/lisp-mcp/lisp-mcp-9.9.9.exe" @('--root', '/r')
+  Run-Case 'lisp-mcp' (Join-Path $Here 'lisp-mcp.ps1') "$T/cache/lisp-mcp/lisp-mcp-9.9.9-heap32768.exe" @('--root', '/r')
   Run-Case 'cl-stack-code' (Join-Path $Here 'cl-stack-code.ps1') "$T/cache/cl-stack-code/cl-stack-code-9.9.9-sbcl-bin-2.4.11.exe" @()
 
   # the lock of a build that was killed is taken over at once; a live owner's is waited for (#228, #304)
@@ -140,7 +140,7 @@ try {
     Check "${Name}: and says so" ([IO.File]::ReadAllText("$T/wait.err").Contains('waiting for another build'))
     Remove-Item -Recurse -Force -LiteralPath "$Bin.lock"
   }
-  Killed-Case 'lisp-mcp' (Join-Path $Here 'lisp-mcp.ps1') "$T/cache/lisp-mcp/lisp-mcp-9.9.9.exe" @('--root', '/r')
+  Killed-Case 'lisp-mcp' (Join-Path $Here 'lisp-mcp.ps1') "$T/cache/lisp-mcp/lisp-mcp-9.9.9-heap32768.exe" @('--root', '/r')
   Killed-Case 'cl-stack-code' (Join-Path $Here 'cl-stack-code.ps1') "$T/cache/cl-stack-code/cl-stack-code-9.9.9-sbcl-bin-2.4.11.exe" @()
 
   # --which; other versions' executables survive a build, --prune deletes them (#170)
@@ -160,8 +160,20 @@ try {
   Check 'cl-stack-code: --prune keeps this version, other providers and the driver' ((Test-Path -LiteralPath "$T/cache/cl-stack-code/cl-stack-code-9.9.9-sbcl-bin-2.4.11.exe") -and (Test-Path -LiteralPath $other) -and (Test-Path -LiteralPath $driver))
   Invoke-Launcher (Join-Path $Here 'cl-stack-code.ps1') @('--which')
   Check 'cl-stack-code: --which prints the executable' ($Out -ceq [IO.Path]::GetFullPath("$T/cache/cl-stack-code/cl-stack-code-9.9.9-sbcl-bin-2.4.11.exe") -or $Out.EndsWith('cl-stack-code-9.9.9-sbcl-bin-2.4.11.exe'))
+  # the heap size: in the build's command line and in the executable's name (#311)
+  foreach ($c in @('32768', $null), @('4096', '4096'), @('8000', '8000')) {
+    $env:LISP_MCP_HEAP_MB = $c[1]
+    $exe = "$T/cache/lisp-mcp/lisp-mcp-9.9.9$(if ($c[0] -ne '4096') { "-heap$($c[0])" }).exe"
+    Remove-Item -Force -LiteralPath $exe, "$exe.stamp" -ErrorAction SilentlyContinue; [IO.File]::WriteAllText($env:FAKE_LOG, '')
+    Invoke-Launcher (Join-Path $Here 'lisp-mcp.ps1') @('--build')
+    Check "lisp-mcp: a heap of $($c[0]) MB is built, in its own executable" ((Test-Path -LiteralPath $exe) -and (Count "--dynamic-space-size $($c[0]) ") -eq 1)
+  }
+  $env:LISP_MCP_HEAP_MB = '8g'
   Invoke-Launcher (Join-Path $Here 'lisp-mcp.ps1') @('--which')
-  Check 'lisp-mcp: --which prints the executable' ($Out.EndsWith('lisp-mcp-9.9.9.exe'))
+  Check 'lisp-mcp: a heap that is no number is refused' ($Status -eq 2 -and $Err.Contains('LISP_MCP_HEAP_MB'))
+  Remove-Item Env:LISP_MCP_HEAP_MB
+  Invoke-Launcher (Join-Path $Here 'lisp-mcp.ps1') @('--which')
+  Check 'lisp-mcp: --which prints the executable' ($Out.EndsWith('lisp-mcp-9.9.9-heap32768.exe'))
 } finally {
   foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
   Remove-Item -Recurse -Force $T -ErrorAction SilentlyContinue

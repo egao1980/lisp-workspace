@@ -12,7 +12,9 @@
 # Env: LISP_MCP_VERSION (OCI tag, default below), LISP_MCP_SOURCE=checkout (run the
 # workspace checkouts: for developing lisp-mcp itself), LISP_MCP_BIN (executable path),
 # LISP_MCP_COMPRESSION (the saved core: auto (default) = zstd when the SBCL has
-# :sb-core-compression, a number = that zstd level, no = uncompressed).
+# :sb-core-compression, a number = that zstd level, no = uncompressed),
+# LISP_MCP_HEAP_MB (the server's heap, fixed when the executable is saved: 32768 on Windows, else
+# 4096; running calls stop at half of it. Another size is another executable, -heap<MB>; #311).
 # The first start builds the executable (lisp-mcp and deps from ghcr.io) into
 # ~/.cache/lisp-mcp/ (XDG_CACHE_HOME); bootstrap does it ahead of time so the MCP client
 # does not wait. A build is two Lisp processes (install with the cl-repository client, then
@@ -23,7 +25,7 @@
 # and an executable that no longer starts is rebuilt once (lisp-workspace#199).
 # The host setting of lisp-mcp.sh (LISP_MCP_HOST_LISP, issue #306) is not here: Miser as
 # the server's Lisp is for macOS and Linux.
-# On Windows the executable is lisp-mcp-<version>.exe; a running one is renamed aside, not
+# On Windows the executable is lisp-mcp-<version>-heap<MB>.exe; a running one is renamed aside, not
 # overwritten, when a build replaces it.
 
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -35,7 +37,10 @@ $UserHome = if ($env:HOME) { $env:HOME } else { $HOME }
 $Version = if ($env:LISP_MCP_VERSION) { $env:LISP_MCP_VERSION } else { '0.35.1' }
 $Cache = Join-Path $(if ($env:XDG_CACHE_HOME) { $env:XDG_CACHE_HOME } else { Join-Path $UserHome '.cache' }) 'lisp-mcp'
 $ExeSuffix = if ($IsWindows) { '.exe' } else { '' }
-$Bin = if ($env:LISP_MCP_BIN) { $env:LISP_MCP_BIN } else { Join-Path $Cache "lisp-mcp-$Version$ExeSuffix" }
+$HeapMb = if ($env:LISP_MCP_HEAP_MB) { $env:LISP_MCP_HEAP_MB } elseif ($IsWindows) { '32768' } else { '4096' }
+if ($HeapMb -notmatch '^[1-9][0-9]*$') { [Console]::Error.WriteLine("lisp-mcp: LISP_MCP_HEAP_MB must be a number of megabytes, not $HeapMb"); exit 2 }
+$HeapKey = if ($HeapMb -eq '4096') { '' } else { "-heap$HeapMb" }
+$Bin = if ($env:LISP_MCP_BIN) { $env:LISP_MCP_BIN } else { Join-Path $Cache "lisp-mcp-$Version$HeapKey$ExeSuffix" }
 $Stamp = "$Bin.stamp"
 $Registry = Join-Path $Cache "registry-$Version.sexp"   # the private tree's ASDF source registry, written by the install step
 $Source = if ($env:LISP_MCP_SOURCE) { $env:LISP_MCP_SOURCE } else { 'oci' }
@@ -111,7 +116,7 @@ function Set-LispEnv([string]$Action, [string]$Output) {
   $saved
 }
 function Restore-Env($Saved) { foreach ($k in $Saved.Keys) { [Environment]::SetEnvironmentVariable($k, $Saved[$k]) } }
-$RosArgs = @('+Q', 'run', '--', '--dynamic-space-size', '4096', '--non-interactive', '--load', (Join-Path $Here 'lisp-mcp-launch.lisp'))
+$RosArgs = @('+Q', 'run', '--', '--dynamic-space-size', $HeapMb, '--non-interactive', '--load', (Join-Path $Here 'lisp-mcp-launch.lisp'))
 
 function Invoke-LispQuiet([string]$Action, [string]$Output) {   # stdin closed, all output to stderr; its exit status
   $saved = Set-LispEnv $Action $Output

@@ -32,7 +32,7 @@ $Here = $PSScriptRoot
 $Workspace = (Resolve-Path (Join-Path $Here '../..')).ProviderPath
 . (Join-Path $Here 'launcher-lock.ps1')
 $UserHome = if ($env:HOME) { $env:HOME } else { $HOME }
-$Version = if ($env:LISP_MCP_VERSION) { $env:LISP_MCP_VERSION } else { '0.34.1' }
+$Version = if ($env:LISP_MCP_VERSION) { $env:LISP_MCP_VERSION } else { '0.35.1' }
 $Cache = Join-Path $(if ($env:XDG_CACHE_HOME) { $env:XDG_CACHE_HOME } else { Join-Path $UserHome '.cache' }) 'lisp-mcp'
 $ExeSuffix = if ($IsWindows) { '.exe' } else { '' }
 $Bin = if ($env:LISP_MCP_BIN) { $env:LISP_MCP_BIN } else { Join-Path $Cache "lisp-mcp-$Version$ExeSuffix" }

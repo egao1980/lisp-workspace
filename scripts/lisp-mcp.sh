@@ -41,7 +41,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=scripts/launcher-lock.sh
 . "$HERE/launcher-lock.sh"
-VERSION="${LISP_MCP_VERSION:-0.34.1}"
+VERSION="${LISP_MCP_VERSION:-0.35.1}"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/lisp-mcp"
 
 MISER="" MISER_KEY=""

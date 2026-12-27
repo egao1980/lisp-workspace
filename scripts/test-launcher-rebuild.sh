@@ -16,6 +16,7 @@
 #   - LISP_MCP_COMPRESSION / CL_STACK_CODE_COMPRESSION reach the dump (#234);
 #   - a killed build leaves no lock, or one that the next start takes over
 #     at once; the lock of a live build is waited for (#228, #304);
+#   - lisp-mcp: LISP_MCP_HOST_LISP and its file name the Lisp that hosts it (#306);
 #   - cl-stack-code: a build keeps other versions, --prune deletes them (#170).
 set -euo pipefail
 
@@ -23,7 +24,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$(mktemp -d "${TMPDIR:-/tmp}/launcher-rebuild.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" XDG_CACHE_HOME="$T/cache" FAKE_LOG="$T/log"
-unset LISP_MCP_BIN LISP_MCP_SOURCE CL_STACK_CODE_BIN CL_STACK_CODE_PROVIDERS CL_REPOSITORY_DEST ROSWELL_HOME
+unset XDG_CONFIG_HOME LISP_MCP_HOST_LISP LISP_MCP_BIN LISP_MCP_SOURCE CL_STACK_CODE_BIN CL_STACK_CODE_PROVIDERS CL_REPOSITORY_DEST ROSWELL_HOME
 export LISP_MCP_VERSION=9.9.9 CL_STACK_CODE_VERSION=9.9.9
 mkdir -p "$HOME/.roswell/bin" "$HOME/.cl-repository-client/alexandria-1.0.1" "$XDG_CACHE_HOME"
 printf 'default.lisp\t0\tsbcl-bin\nsbcl-bin.version\t0\t2.4.11\n' >"$HOME/.roswell/config"
@@ -155,6 +156,28 @@ owner="$(cd "$M.lock" 2>/dev/null && echo pid.*)"; owner="${owner#pid.}"
 check "lisp-mcp: a background build's lock names a live process" kill -0 "${owner:-0x}"
 kill -TERM "$owner" 2>/dev/null || true; kill -KILL "$(cat "$T/hang")" 2>/dev/null || true
 gone "$owner" || true; rm -rf "$M.lock" "$M".tmp.*
+
+# the Lisp that hosts lisp-mcp (#306): a fake Miser that builds as the fake ros does
+F="$T/miser"; { echo '#!/usr/bin/env bash'
+  echo '[[ "$1" == --version ]] && { echo "miser dev+abc1234"; exit 0; }'
+  echo 'echo "miser $1 $(basename "$2") $LISP_MCP_ACTION" >>"$FAKE_LOG"'
+  tail -n +2 "$HOME/.roswell/bin/ros"; } >"$F"; chmod +x "$F"
+host() { rm -f "$T/err"; "$HERE/lisp-mcp.sh" --root /r host 2>"$T/err"; }
+rm -f "$M" "$M.stamp"; : >"$FAKE_LOG"
+out="$(LISP_MCP_HOST_LISP="$F" host)" || true
+check "lisp-mcp: a host Lisp builds and runs the server" [ "$out:$(count '^miser -- lisp-mcp-launch.lisp build')" = "fake ok --root /r host:1" ]
+check "lisp-mcp: in an executable of its own" [ -x "$M-miser-dev+abc1234" ]
+check "lisp-mcp: Roswell's one is not touched" [ ! -e "$M" ]
+mkdir -p "$HOME/.config/lisp-mcp"; echo "$F" >"$HOME/.config/lisp-mcp/host-lisp"
+check "lisp-mcp: the setting's file" [ "$("$HERE/lisp-mcp.sh" --which 2>/dev/null)" = "$M-miser-dev+abc1234" ]
+out="$(LISP_MCP_HOST_LISP=roswell host)" || true
+check "lisp-mcp: roswell goes back to Roswell's Lisp" [ "$out:$(count '^miser')" = "fake ok --root /r host:1" ]
+rm "$HOME/.config/lisp-mcp/host-lisp"
+for bad in /nonexistent/miser miser "$HOME/.roswell/bin/ros"; do
+  out="$(LISP_MCP_HOST_LISP="$bad" host)" || true
+  check "lisp-mcp: host $(basename "$(dirname "$bad")")/$(basename "$bad") falls back, with a note" \
+    [ "$out:$(grep -c "using Roswell's Lisp" "$T/err")" = "fake ok --root /r host:1" ]
+done
 
 # other versions' executables survive a build; --prune deletes them (#170)
 code() { "$HERE/cl-stack-code.sh" "$@" 2>"$T/err"; }

@@ -40,7 +40,7 @@ quint verify spec.qnt --backend tlc --invariants inv                  # TLC (exp
 java -cp "$TLA2TOOLS" tlc2.TLC -config Spec.cfg Spec.tla              # direct, after `quint compile --target tlaplus`
 ```
 
-`spec-backend-quint` reads `JAVA_HOME` / `TLA2TOOLS` and exposes `verify … :checker (:apalache | :tlc)`; both gated on `(java-available-p)` so CI skips. TLC = finite state only — keep domains small (see Tractability). Locally: `verify :checker :tlc` for exhaustive finite models, `:apalache` for symbolic/inductive; CI: `run` (simulation) + frozen traces.
+`spec-backend-quint` reads `JAVA_HOME` / `TLA2TOOLS` and exposes `verify … :checker (:apalache | :tlc)`; both gated on `(verify-available-p)` so CI skips. TLC = finite state only — keep domains small (see Tractability). Locally: `verify :checker :tlc` for exhaustive finite models, `:apalache` for symbolic/inductive; CI: `run` (simulation) + frozen traces.
 
 ## Language in one screen
 

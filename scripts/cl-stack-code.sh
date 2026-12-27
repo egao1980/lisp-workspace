@@ -5,6 +5,8 @@
 #   cl-stack-code.sh --acp [args] serve the Agent Client Protocol for editors (needs >= 0.11.0)
 #   cl-stack-code.sh --build      install cl-stack-code from ghcr.io and write the executable
 #   cl-stack-code.sh --which      print the executable path (building it when missing)
+#   cl-stack-code.sh --prune      delete the executables of other versions and Lisps; a build
+#                                 keeps them, as an editor's configuration may name one
 #
 # Env: CL_STACK_CODE_VERSION (OCI tag, default below), CL_STACK_CODE_BIN (executable path),
 # CL_STACK_CODE_PROVIDERS (in-process model providers to install with it: "llama-cpp",
@@ -164,18 +166,6 @@ build() {  # build $BIN once: under a lock, into a temporary file, then renamed
     if launch_build "$tmp"; then
       mv -f "$tmp" "$BIN"
       if [[ -f "$tmp.natives" ]]; then mv -f "$tmp.natives" "$NATIVES"; else rm -f "$NATIVES"; fi
-      # older executables (other versions or Lisps) with the same providers
-      # are dead weight; other provider sets are other executables
-      if [[ -z "${CL_STACK_CODE_BIN:-}" ]]; then
-        local suffix; suffix="$(providers_suffix)"
-        if [[ -n "$suffix" ]]; then
-          find "$CACHE" -maxdepth 1 -name "cl-stack-code-*$suffix" ! -name "$(basename "$BIN")" \
-            -exec rm -f {} {}.natives {}.stamp \; 2>/dev/null || true
-        else
-          find "$CACHE" -maxdepth 1 -name 'cl-stack-code-*' ! -name '*+*' ! -name "$(basename "$BIN")" \
-            ! -name "$(basename "$BIN").*" ! -name '*.lock' -exec rm -f {} + 2>/dev/null || true
-        fi
-      fi
     else
       status=$?
       echo "cl-stack-code: build failed (exit $status)" >&2
@@ -184,6 +174,23 @@ build() {  # build $BIN once: under a lock, into a temporary file, then renamed
   fi
   rmdir "$lock" 2>/dev/null || true
   return $status
+}
+
+prune() {  # delete the executables (and their sidecars) of other versions and Lisps, same providers
+  [[ -z "${CL_STACK_CODE_BIN:-}" ]] || die "--prune is for the executables in $CACHE; CL_STACK_CODE_BIN names one elsewhere"
+  [[ -x "$BIN" ]] || die "--prune keeps $BIN, which is not built yet: run --build first"
+  local f name has suffix; suffix="$(providers_suffix)"
+  for f in "$CACHE"/cl-stack-code-*; do
+    # the build driver, and the files of a build under way
+    case "$f" in *.lisp|*.tmp.*|*.registry) continue ;; esac
+    name="$(basename "$f")"; name="${name%.natives}"; name="${name%.stamp}"
+    [[ -f "$f" && "$name" != "$(basename "$BIN")" ]] || continue
+    # other provider sets are other executables
+    has=""; [[ "$name" != *+* ]] || has="+${name#*+}"
+    [[ "$has" == "$suffix" ]] || continue
+    rm -f "$f"
+    if [[ "$f" == */"$name" ]]; then echo "removed $f"; fi
+  done
 }
 
 ensure_bin() {  # make $BIN an executable that starts: build it when missing or stale, rebuild once when it does not start
@@ -219,6 +226,8 @@ case "${1:-}" in
   --which)
     ensure_bin || exit 1
     echo "$BIN"; exit 0 ;;
+  --prune)
+    prune; exit 0 ;;
   --acp)
     version_ge "$VERSION" "$ACP_MIN" \
       || die "--acp (editors over the Agent Client Protocol) needs cl-stack-code >= $ACP_MIN; this launcher pins $VERSION (set CL_STACK_CODE_VERSION when $ACP_MIN is published)" ;;

@@ -122,11 +122,18 @@ try {
   Run-Case 'lisp-mcp' (Join-Path $Here 'lisp-mcp.ps1') "$T/cache/lisp-mcp/lisp-mcp-9.9.9.exe" @('--root', '/r')
   Run-Case 'cl-stack-code' (Join-Path $Here 'cl-stack-code.ps1') "$T/cache/cl-stack-code/cl-stack-code-9.9.9-sbcl-bin-2.4.11.exe" @()
 
-  # --which and an old executable cleaned up after a build
+  # --which; other versions' executables survive a build, --prune deletes them (#170)
   $old = "$T/cache/cl-stack-code/cl-stack-code-9.8.0-sbcl-bin-2.4.11.exe"
   Copy-Item -Force -LiteralPath "$T/exes/good.exe" -Destination $old
   Invoke-Launcher (Join-Path $Here 'cl-stack-code.ps1') @('--build')
-  Check 'cl-stack-code: --build removes an older executable' ($Status -eq 0 -and -not (Test-Path -LiteralPath $old))
+  Check 'cl-stack-code: --build keeps another version' ($Status -eq 0 -and (Test-Path -LiteralPath $old))
+  $other = "$T/cache/cl-stack-code/cl-stack-code-9.8.0-sbcl-bin-2.4.11+llama-cpp.exe"
+  $driver = "$T/cache/cl-stack-code/cl-stack-code-launch.lisp"
+  Copy-Item -Force -LiteralPath $old -Destination $other
+  foreach ($f in "$old.stamp", $driver) { [IO.File]::WriteAllText($f, '') }
+  Invoke-Launcher (Join-Path $Here 'cl-stack-code.ps1') @('--prune')
+  Check 'cl-stack-code: --prune deletes it, and says so' ($Status -eq 0 -and $Out.Contains('cl-stack-code-9.8.0-sbcl-bin-2.4.11.exe') -and -not (Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath "$old.stamp"))
+  Check 'cl-stack-code: --prune keeps this version, other providers and the driver' ((Test-Path -LiteralPath "$T/cache/cl-stack-code/cl-stack-code-9.9.9-sbcl-bin-2.4.11.exe") -and (Test-Path -LiteralPath $other) -and (Test-Path -LiteralPath $driver))
   Invoke-Launcher (Join-Path $Here 'cl-stack-code.ps1') @('--which')
   Check 'cl-stack-code: --which prints the executable' ($Out -ceq [IO.Path]::GetFullPath("$T/cache/cl-stack-code/cl-stack-code-9.9.9-sbcl-bin-2.4.11.exe") -or $Out.EndsWith('cl-stack-code-9.9.9-sbcl-bin-2.4.11.exe'))
   Invoke-Launcher (Join-Path $Here 'lisp-mcp.ps1') @('--which')

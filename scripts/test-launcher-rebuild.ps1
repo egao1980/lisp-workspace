@@ -122,6 +122,23 @@ try {
   Run-Case 'lisp-mcp' (Join-Path $Here 'lisp-mcp.ps1') "$T/cache/lisp-mcp/lisp-mcp-9.9.9.exe" @('--root', '/r')
   Run-Case 'cl-stack-code' (Join-Path $Here 'cl-stack-code.ps1') "$T/cache/cl-stack-code/cl-stack-code-9.9.9-sbcl-bin-2.4.11.exe" @()
 
+  # the lock of a build that was killed is taken over at once; a live owner's is waited for (#228)
+  $mcpBin = "$T/cache/lisp-mcp/lisp-mcp-9.9.9.exe"; $mcp = Join-Path $Here 'lisp-mcp.ps1'
+  $dead = Start-Process -FilePath $env:ComSpec -ArgumentList '/c exit' -WindowStyle Hidden -PassThru; $dead.WaitForExit()
+  Remove-Item -Force -LiteralPath $mcpBin, "$mcpBin.stamp" -ErrorAction SilentlyContinue
+  $null = New-Item -ItemType Directory -Force -Path "$mcpBin.lock"
+  foreach ($f in "$mcpBin.lock/pid.$($dead.Id)", "$mcpBin.tmp.$($dead.Id)") { [IO.File]::WriteAllText($f, '') }
+  Invoke-Launcher $mcp @('--root', '/r', 'after')
+  Check "lisp-mcp: the next start takes over a killed build's lock" ($Out -ceq 'fake ok --root /r after' -and $Err.Contains('is gone'))
+  Check 'lisp-mcp: and leaves nothing of it' (-not (Test-Path -LiteralPath "$mcpBin.lock") -and -not (Test-Path -LiteralPath "$mcpBin.tmp.$($dead.Id)"))
+  Remove-Item -Force -LiteralPath $mcpBin, "$mcpBin.stamp" -ErrorAction SilentlyContinue
+  $null = New-Item -ItemType Directory -Force -Path "$mcpBin.lock"; [IO.File]::WriteAllText("$mcpBin.lock/pid.$PID", '')
+  $p = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-NonInteractive', '-File', "`"$mcp`"", '--root', '/r', 'wait') -WindowStyle Hidden -PassThru -RedirectStandardError "$T/wait.err"
+  Check "lisp-mcp: a live build's lock is waited for" (-not $p.WaitForExit(8000))
+  $p.Kill($true); $p.WaitForExit()
+  Check 'lisp-mcp: and says so' ([IO.File]::ReadAllText("$T/wait.err").Contains('waiting for another build'))
+  Remove-Item -Recurse -Force -LiteralPath "$mcpBin.lock"
+
   # --which; other versions' executables survive a build, --prune deletes them (#170)
   $old = "$T/cache/cl-stack-code/cl-stack-code-9.8.0-sbcl-bin-2.4.11.exe"
   Copy-Item -Force -LiteralPath "$T/exes/good.exe" -Destination $old

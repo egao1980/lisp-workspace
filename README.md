@@ -96,7 +96,7 @@ You need [Roswell](https://roswell.github.io/) with SBCL and the cl-repo client 
 
 - **Submodule** (cl-workspace): `.lisp-workspace/scripts/cl-stack-code.sh`.
 - **Plugin**: the `cl-stack` marketplace is a clone of this repo, so the launcher is at `~/.claude/plugins/marketplaces/cl-stack/scripts/cl-stack-code.sh`.
-- **Direct download**: a copy of the script on its own fetches its build driver ([`scripts/cl-stack-code-launch.lisp`](scripts/cl-stack-code-launch.lisp)) on first build.
+- **Direct download**: a copy of the script on its own fetches [`scripts/launcher-lock.sh`](scripts/launcher-lock.sh) and its build driver ([`scripts/cl-stack-code-launch.lisp`](scripts/cl-stack-code-launch.lisp)) on first build.
 
   ```bash
   mkdir -p ~/.local/bin
@@ -111,12 +111,12 @@ A symlink to the launcher works as well (`ln -s …/scripts/cl-stack-code.sh ~/.
 ```bash
 cl-stack-code.sh --build    # install from ghcr.io, dump ~/.cache/cl-stack-code/cl-stack-code-<version>-<lisp>
 cl-stack-code.sh --which    # print the executable path; builds it first when missing
-cl-stack-code.sh --prune    # delete the executables of other versions and Lisps
+cl-stack-code.sh --prune    # delete the executables of other versions and Lisps, and systems nobody uses
 ```
 
 - **When it builds.** The first run builds the executable, which takes about two minutes. `bootstrap.sh` builds it ahead of time. After that, a start takes well under a second.
 - **Pinned version.** The launcher pins the cl-stack-code version in one place, `VERSION` in the script. Override it with `CL_STACK_CODE_VERSION`.
-- **Rebuilds.** The executable's name carries the version and the Roswell Lisp, so a new pin or a new SBCL builds a new executable. The old ones stay, since an editor's configuration may name one; `--prune` deletes them (about 110 MB each). An executable with other in-process providers is kept. It also rebuilds when a native library it reopens at startup is gone, for example libuv or libcrypto after a cl-repo client upgrade.
+- **Rebuilds.** The executable's name carries the version and the Roswell Lisp, so a new pin or a new SBCL builds a new executable. The old ones stay, since an editor's configuration may name one; `--prune` deletes them (about 110 MB each). Each version installs its systems into its own `~/.cache/cl-stack-code/systems-<version>/` (about 200 MB), so nothing older is mixed in; `--prune` deletes the trees no executable was built from. An executable with other in-process providers is kept. It also rebuilds when a native library it reopens at startup is gone, for example libuv or libcrypto after a cl-repo client upgrade.
 - **Self-heal.** A stamp beside the executable (`<executable>.stamp`) records the Lisp, OS release, arch and cl-repo client it last started under. When one of them changes, the launcher runs `--version` once (20 s timeout). An executable that no longer starts, such as an SBCL 2.4.11 build after the macOS 27.2 update, or a truncated file, is rebuilt once, with one line on stderr. `lisp-mcp.sh` does the same. `scripts/test-launcher-rebuild.sh` tests both launchers under a temporary HOME.
 - **Output.** Build output goes to stderr. The executable prints no banner.
 

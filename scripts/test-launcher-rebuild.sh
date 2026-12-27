@@ -14,8 +14,8 @@
 #   - a truncated executable is rebuilt;
 #   - a rebuild that still does not start fails after one build (no loop);
 #   - LISP_MCP_COMPRESSION / CL_STACK_CODE_COMPRESSION reach the dump (#234);
-#   - lisp-mcp: a killed build leaves no lock, or one that the next start takes over
-#     at once; the lock of a live build is waited for (#228);
+#   - a killed build leaves no lock, or one that the next start takes over
+#     at once; the lock of a live build is waited for (#228, #304);
 #   - cl-stack-code: a build keeps other versions, --prune deletes them (#170).
 set -euo pipefail
 
@@ -112,34 +112,40 @@ run_case lisp-mcp "$HERE/lisp-mcp.sh" "$XDG_CACHE_HOME/lisp-mcp/lisp-mcp-9.9.9" 
 run_case cl-stack-code "$HERE/cl-stack-code.sh" \
   "$XDG_CACHE_HOME/cl-stack-code/cl-stack-code-9.9.9-sbcl-bin-2.4.11"
 
-# a build that is killed (#228)
-M="$XDG_CACHE_HOME/lisp-mcp/lisp-mcp-9.9.9"
-mcp() { "$HERE/lisp-mcp.sh" --root /r "$@"; }
-left() { (cd "$XDG_CACHE_HOME/lisp-mcp" && find . -name 'lisp-mcp-9.9.9.*' ! -name '*.stamp' | sort | tr "\n" " "); }
+# a build that is killed (#228, #304)
 wait_file() { local i; for ((i = 0; i < 100; i++)); do [[ -s "$1" ]] && return 0; sleep 0.1; done; return 1; }
 gone() { local i; for ((i = 0; i < 50; i++)); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done; return 1; }
-hang_build() { rm -f "$M" "$M.stamp" "$T/hang"; FAKE_HANG="$T/hang" "$HERE/lisp-mcp.sh" --build >/dev/null 2>&1 & hung=$!; wait_file "$T/hang"; }
-run_soon() { local p i; rm -f "$T/out"; mcp "$1" >"$T/out" 2>"$T/err" & p=$!   # its status; 124 after 10 s
-  for ((i = 0; i < 100; i++)); do kill -0 "$p" 2>/dev/null || { wait "$p"; return; }; sleep 0.1; done
-  kill -TERM "$p" 2>/dev/null; wait "$p" 2>/dev/null; return 124; }
 
-hang_build; kill -TERM "$hung"; wait "$hung" 2>/dev/null || true
-check "lisp-mcp: a terminated build leaves no lock and no temporary file" [ "$(left)" = "" ]
-check "lisp-mcp: a terminated build ends its Lisp" gone "$(cat "$T/hang")"
-kill -KILL "$(cat "$T/hang")" 2>/dev/null || true; rm -rf "$M.lock" "$M".tmp.*
+killed_case() {  # killed_case NAME LAUNCHER BIN [launcher args]
+  local name="$1" launcher="$2" bin="$3" status hung; shift 3
+  left() { (cd "$(dirname "$bin")" && find . -name "$(basename "$bin").*" ! -name '*.stamp' | sort | tr "\n" " "); }
+  clear_lock() { rm -rf "$bin.lock" "$bin".tmp.*; }
+  hang_build() { rm -f "$bin" "$bin.stamp" "$T/hang"; FAKE_HANG="$T/hang" "$launcher" --build >/dev/null 2>&1 & hung=$!; wait_file "$T/hang"; }
+  run_soon() { local p i; rm -f "$T/out"; "$launcher" "$@" >"$T/out" 2>"$T/err" & p=$!   # its status; 124 after 10 s
+    for ((i = 0; i < 100; i++)); do kill -0 "$p" 2>/dev/null || { wait "$p"; return; }; sleep 0.1; done
+    kill -TERM "$p" 2>/dev/null; wait "$p" 2>/dev/null; return 124; }
 
-hang_build; kill -KILL "$hung"; wait "$hung" 2>/dev/null || true
-kill -KILL "$(cat "$T/hang")" 2>/dev/null || true
-status=0; run_soon after || status=$?
-check "lisp-mcp: the next start takes over a killed build's lock" [ "$status:$(cat "$T/out")" = "0:fake ok --root /r after" ]
-check "lisp-mcp: and leaves nothing of it" [ "$(left)" = "" ]
-rm -rf "$M.lock" "$M".tmp.*
+  hang_build; kill -TERM "$hung"; wait "$hung" 2>/dev/null || true
+  check "$name: a terminated build leaves no lock and no temporary file" [ "$(left)" = "" ]
+  check "$name: a terminated build ends its Lisp" gone "$(cat "$T/hang")"
+  kill -KILL "$(cat "$T/hang")" 2>/dev/null || true; clear_lock
 
-hang_build; status=0; run_soon wait || status=$?
-check "lisp-mcp: a live build's lock is waited for" [ "$status" = 124 ]
-check "lisp-mcp: and says so" grep -q "waiting for another build" "$T/err"
-kill -TERM "$hung" 2>/dev/null; wait "$hung" 2>/dev/null || true
-kill -KILL "$(cat "$T/hang")" 2>/dev/null || true; rm -rf "$M.lock" "$M".tmp.*
+  hang_build; kill -KILL "$hung"; wait "$hung" 2>/dev/null || true
+  kill -KILL "$(cat "$T/hang")" 2>/dev/null || true
+  status=0; run_soon "$@" after || status=$?
+  check "$name: the next start takes over a killed build's lock" [ "$status:$(cat "$T/out")" = "0:fake ok ${*:+$* }after" ]
+  check "$name: and leaves nothing of it" [ "$(left)" = "" ]
+  clear_lock
+
+  hang_build; status=0; run_soon "$@" wait || status=$?
+  check "$name: a live build's lock is waited for" [ "$status" = 124 ]
+  check "$name: and says so" grep -q "waiting for another build" "$T/err"
+  kill -TERM "$hung" 2>/dev/null; wait "$hung" 2>/dev/null || true
+  kill -KILL "$(cat "$T/hang")" 2>/dev/null || true; clear_lock
+}
+killed_case cl-stack-code "$HERE/cl-stack-code.sh" "$XDG_CACHE_HOME/cl-stack-code/cl-stack-code-9.9.9-sbcl-bin-2.4.11"
+M="$XDG_CACHE_HOME/lisp-mcp/lisp-mcp-9.9.9"
+killed_case lisp-mcp "$HERE/lisp-mcp.sh" "$M" --root /r
 
 # the owner of a build in a background subshell (server headers) is that subshell, not its parent
 rm -f "$M" "$M.stamp" "$T/hang"
@@ -156,12 +162,18 @@ C="$XDG_CACHE_HOME/cl-stack-code"
 touch "$C/cl-stack-code-9.8.0-sbcl-bin-2.4.11"{,.natives,.stamp} \
   "$C/cl-stack-code-9.8.0-sbcl-bin-2.4.11+llama-cpp"{,.stamp} "$C/cl-stack-code-launch.lisp" \
   "$C/cl-stack-code-9.8.0-sbcl-bin-2.4.11.tmp.1"
+mkdir -p "$C"/systems{,-9.7.0,-9.8.0,-9.9.9}/x
 code --build >/dev/null || true
 check "cl-stack-code: --build keeps another version" [ -f "$C/cl-stack-code-9.8.0-sbcl-bin-2.4.11.natives" ]
 out="$(code --prune)" || true
-check "cl-stack-code: --prune names what it deletes" [ "$out" = "removed $C/cl-stack-code-9.8.0-sbcl-bin-2.4.11" ]
+check "cl-stack-code: --prune names what it deletes" [ "$out" = "removed $C/cl-stack-code-9.8.0-sbcl-bin-2.4.11
+removed $C/systems
+removed $C/systems-9.7.0" ]
 check "cl-stack-code: --prune keeps this version, other providers, the driver and a build under way" \
   [ "$(cd "$C" && printf "%s\n" cl-stack-code-* | LC_ALL=C sort | tr "\n" " ")" = "cl-stack-code-9.8.0-sbcl-bin-2.4.11+llama-cpp cl-stack-code-9.8.0-sbcl-bin-2.4.11+llama-cpp.stamp cl-stack-code-9.8.0-sbcl-bin-2.4.11.tmp.1 cl-stack-code-9.9.9-sbcl-bin-2.4.11 cl-stack-code-9.9.9-sbcl-bin-2.4.11.stamp cl-stack-code-launch.lisp " ]
+check "cl-stack-code: --prune keeps the systems an executable was built from" [ "$(cd "$C" && echo systems*)" = "systems-9.8.0 systems-9.9.9" ]
+rm -rf "$C/systems-9.8.0"; mkdir "$C/systems"; code --prune >/dev/null || true
+check "cl-stack-code: --prune keeps the old shared tree while an executable may use it" [ -d "$C/systems" ]
 status=0; CL_STACK_CODE_PROVIDERS=llama-cpp code --prune >/dev/null || status=$?
 check "cl-stack-code: --prune with nothing built deletes nothing" \
   [ "$status:$(cd "$C" && echo *+llama-cpp)" = "2:cl-stack-code-9.8.0-sbcl-bin-2.4.11+llama-cpp" ]

@@ -14,6 +14,8 @@
 #   - a truncated executable is rebuilt;
 #   - a rebuild that still does not start fails after one build (no loop);
 #   - LISP_MCP_COMPRESSION / CL_STACK_CODE_COMPRESSION reach the dump (#234);
+#   - lisp-mcp: a killed build leaves no lock, or one that the next start takes over
+#     at once; the lock of a live build is waited for (#228);
 #   - cl-stack-code: a build keeps other versions, --prune deletes them (#170).
 set -euo pipefail
 
@@ -36,6 +38,7 @@ out="${LISP_MCP_OUTPUT:-}"
 [[ "${CL_STACK_CODE_PHASE:-}" == install ]] && exit 0
 [[ "${LISP_MCP_ACTION:-}" == install ]] && exit 0   # lisp-mcp.sh step 1 (install with the client)
 [[ -n "$out" ]] || { echo "fake ros: unexpected call" >&2; exit 3; }
+if [[ -n "${FAKE_HANG:-}" ]]; then echo half >"$out"; echo $$ >"$FAKE_HANG"; exec sleep 60; fi
 echo "build compression=${LISP_MCP_COMPRESSION:-}${CL_STACK_CODE_COMPRESSION:-}" >>"$FAKE_LOG"
 if [[ "${FAKE_BAD_BUILD:-0}" == 1 ]]; then
   printf '#!/bin/sh\necho "failed to allocate 1048576 bytes at 0x300100000" >&2\nexit 1\n' >"$out"
@@ -108,6 +111,44 @@ run_case() {  # run_case NAME LAUNCHER BIN [launcher args]
 run_case lisp-mcp "$HERE/lisp-mcp.sh" "$XDG_CACHE_HOME/lisp-mcp/lisp-mcp-9.9.9" --root /r
 run_case cl-stack-code "$HERE/cl-stack-code.sh" \
   "$XDG_CACHE_HOME/cl-stack-code/cl-stack-code-9.9.9-sbcl-bin-2.4.11"
+
+# a build that is killed (#228)
+M="$XDG_CACHE_HOME/lisp-mcp/lisp-mcp-9.9.9"
+mcp() { "$HERE/lisp-mcp.sh" --root /r "$@"; }
+left() { (cd "$XDG_CACHE_HOME/lisp-mcp" && find . -name 'lisp-mcp-9.9.9.*' ! -name '*.stamp' | sort | tr "\n" " "); }
+wait_file() { local i; for ((i = 0; i < 100; i++)); do [[ -s "$1" ]] && return 0; sleep 0.1; done; return 1; }
+gone() { local i; for ((i = 0; i < 50; i++)); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done; return 1; }
+hang_build() { rm -f "$M" "$M.stamp" "$T/hang"; FAKE_HANG="$T/hang" "$HERE/lisp-mcp.sh" --build >/dev/null 2>&1 & hung=$!; wait_file "$T/hang"; }
+run_soon() { local p i; rm -f "$T/out"; mcp "$1" >"$T/out" 2>"$T/err" & p=$!   # its status; 124 after 10 s
+  for ((i = 0; i < 100; i++)); do kill -0 "$p" 2>/dev/null || { wait "$p"; return; }; sleep 0.1; done
+  kill -TERM "$p" 2>/dev/null; wait "$p" 2>/dev/null; return 124; }
+
+hang_build; kill -TERM "$hung"; wait "$hung" 2>/dev/null || true
+check "lisp-mcp: a terminated build leaves no lock and no temporary file" [ "$(left)" = "" ]
+check "lisp-mcp: a terminated build ends its Lisp" gone "$(cat "$T/hang")"
+kill -KILL "$(cat "$T/hang")" 2>/dev/null || true; rm -rf "$M.lock" "$M".tmp.*
+
+hang_build; kill -KILL "$hung"; wait "$hung" 2>/dev/null || true
+kill -KILL "$(cat "$T/hang")" 2>/dev/null || true
+status=0; run_soon after || status=$?
+check "lisp-mcp: the next start takes over a killed build's lock" [ "$status:$(cat "$T/out")" = "0:fake ok --root /r after" ]
+check "lisp-mcp: and leaves nothing of it" [ "$(left)" = "" ]
+rm -rf "$M.lock" "$M".tmp.*
+
+hang_build; status=0; run_soon wait || status=$?
+check "lisp-mcp: a live build's lock is waited for" [ "$status" = 124 ]
+check "lisp-mcp: and says so" grep -q "waiting for another build" "$T/err"
+kill -TERM "$hung" 2>/dev/null; wait "$hung" 2>/dev/null || true
+kill -KILL "$(cat "$T/hang")" 2>/dev/null || true; rm -rf "$M.lock" "$M".tmp.*
+
+# the owner of a build in a background subshell (server headers) is that subshell, not its parent
+rm -f "$M" "$M.stamp" "$T/hang"
+FAKE_HANG="$T/hang" LISP_MCP_STATE_DIR="$T/state" LISP_MCP_PORT=1 "$HERE/lisp-mcp.sh" server headers >/dev/null 2>&1 || true
+wait_file "$T/hang" || true
+owner="$(cd "$M.lock" 2>/dev/null && echo pid.*)"; owner="${owner#pid.}"
+check "lisp-mcp: a background build's lock names a live process" kill -0 "${owner:-0x}"
+kill -TERM "$owner" 2>/dev/null || true; kill -KILL "$(cat "$T/hang")" 2>/dev/null || true
+gone "$owner" || true; rm -rf "$M.lock" "$M".tmp.*
 
 # other versions' executables survive a build; --prune deletes them (#170)
 code() { "$HERE/cl-stack-code.sh" "$@" 2>"$T/err"; }

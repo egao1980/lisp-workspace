@@ -17,6 +17,7 @@
 # ~/.cache/lisp-mcp/ (XDG_CACHE_HOME); bootstrap does it ahead of time so the MCP client
 # does not wait. A build is two Lisp processes (install with the cl-repository client, then
 # load and save without it); several servers starting at once share one build under a lock.
+# The lock names its owner's pid: a build that was killed is taken over at once (#228).
 # A sidecar stamp ($BIN.stamp) records the Lisp, OS release, arch and cl-repo client the
 # executable last started under; when one changes, `$BIN --version` runs once with a timeout
 # and an executable that no longer starts is rebuilt once (lisp-workspace#199).
@@ -143,6 +144,22 @@ function Set-Executable([string]$From) {   # $From becomes $Bin; a running $Bin 
   Move-Item -Force -LiteralPath $From -Destination $Bin
 }
 
+function Remove-StaleLock([string]$Lock) {   # remove the lock of a build that is gone; $false when it still counts
+  $dir = Get-Item -LiteralPath $Lock -ErrorAction SilentlyContinue
+  if (-not $dir) { return $true }
+  $old = $dir.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddMinutes(-30)
+  $file = @(Get-ChildItem -LiteralPath $Lock -Filter 'pid.*' -ErrorAction SilentlyContinue)[0]
+  if ($file) {
+    $id = [int]$file.Name.Substring(4)
+    if (-not $old -and (Get-Process -Id $id -ErrorAction SilentlyContinue)) { return $false }
+    $taken = "$Lock.taken.$PID"   # of several waiters one moves it, and only this owner's
+    try { [IO.File]::Move($file.FullName, $taken) } catch { return $false }
+    Remove-Item -Force -LiteralPath $taken, "$Bin.tmp.$id" -ErrorAction SilentlyContinue
+    Write-Err "lisp-mcp: the build that held $Lock (pid $id) is gone; starting over"
+  } elseif (-not $old) { return $false }   # no owner named (an older launcher, or just made): by age
+  try { [IO.Directory]::Delete($Lock); $true } catch { $false }
+}
+
 function Invoke-Build {   # build $Bin once: under a lock, into a temporary file, then renamed; its exit status
   $lock = "$Bin.lock"; $tmp = "$Bin.tmp.$PID"
   $dir = Split-Path -Parent $Bin
@@ -151,13 +168,13 @@ function Invoke-Build {   # build $Bin once: under a lock, into a temporary file
     try { $null = New-Item -ItemType Directory -Path $lock -ErrorAction Stop; break } catch { }
     # no lock there: the directory is not writable, waiting would never end
     if (-not (Test-Path -LiteralPath $lock -PathType Container)) { Write-Err "lisp-mcp: cannot write to $dir"; return 1 }
-    # a stale lock (a build killed mid-way) is older than half an hour
-    if ((Get-Item -LiteralPath $lock).LastWriteTimeUtc -lt [DateTime]::UtcNow.AddMinutes(-30)) { Remove-Item -Force -LiteralPath $lock -ErrorAction SilentlyContinue; continue }
+    if (Remove-StaleLock $lock) { continue }
     Write-Err "lisp-mcp: waiting for another build of $Bin"
     Start-Sleep -Seconds 3
   }
-  $status = 0
+  $status = 0; $owner = Join-Path $lock "pid.$PID"
   try {
+    [IO.File]::WriteAllText($owner, '')
     # Rebuild (the executable did not start): unless another start rebuilt it meanwhile
     if (-not (Test-Path -LiteralPath $Bin -PathType Leaf) -or $script:ForceBuild -or ($script:Rebuild -and (Invoke-Probe) -ne 0)) {
       $status = Invoke-BuildSteps $tmp
@@ -166,7 +183,10 @@ function Invoke-Build {   # build $Bin once: under a lock, into a temporary file
       }
       Remove-Item -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
     }
-  } finally { Remove-Item -Force -LiteralPath $lock -ErrorAction SilentlyContinue }
+  } finally {   # also on Ctrl-C; a killed pwsh leaves the lock to Remove-StaleLock
+    Remove-Item -Force -LiteralPath $tmp, $owner -ErrorAction SilentlyContinue
+    try { [IO.Directory]::Delete($lock) } catch { }
+  }
   $status
 }
 

@@ -361,19 +361,7 @@ no / 0 = none. NIL whenever the Lisp lacks :sb-core-compression."
   (let ((raw (env "LISP_MCP_ARGS")))
     (and raw (uiop:split-string raw :separator (list (code-char 31))))))
 
-#+miser
-(defun reopen-libraries ()
-  "A saved Miser image starts with its foreign libraries closed: CFFI opens the
-ones it had by the same paths. Not cl-stack-ssl's: its own start hook has
-opened them by now, and closing them again would bind the TLS functions to the
-system LibreSSL. The same as cl-repository's roswell/miser-host.lisp."
-  (when (find-package "CFFI")
-    (let ((open (and (find-package "CL-STACK-SSL/PATHS")
-                     (uiop:symbol-call :cl-stack-ssl/paths '#:overlay-libraries))))
-      (uiop:symbol-call :cffi '#:reload-foreign-libraries
-                        :test (lambda (name)
-                                (and (uiop:symbol-call :cffi '#:foreign-library-loaded-p name)
-                                     (not (member name open))))))))
+#+miser (load (merge-pathnames "launcher-miser.lisp" *load-truename*))
 
 (defun save-server (output registry)
   "Write this image to OUTPUT, an executable that serves with its command line.
@@ -384,14 +372,7 @@ slynk and the optional backends in the private tree."
            (asdf:initialize-source-registry registry)
            (uiop:symbol-call :lisp-mcp :main :args args)))
     #+miser
-    (progn
-      (uiop:call-image-dump-hook)
-      (miser-exe:save-executable output
-                                 :toplevel (lambda ()
-                                             (reopen-libraries)
-                                             (uiop:call-image-restore-hook)
-                                             (serve (miser-sys:program-arguments))
-                                             (uiop:quit 0))))
+    (uiop:symbol-call :launcher-miser '#:save output #'serve)
     #-miser
     (let ((compression (core-compression)))
       (format *error-output* "~&lisp-mcp: core compression ~A~%"

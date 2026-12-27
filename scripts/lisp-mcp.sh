@@ -41,24 +41,14 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=scripts/launcher-lock.sh
 . "$HERE/launcher-lock.sh"
+# shellcheck source=scripts/launcher-host.sh
+. "$HERE/launcher-host.sh"
 VERSION="${LISP_MCP_VERSION:-0.35.1}"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/lisp-mcp"
 
-MISER="" MISER_KEY=""
-find_host() {  # sets MISER, the executable that hosts the server (empty: Roswell's Lisp), and MISER_KEY
-  local host="${LISP_MCP_HOST_LISP:-}" file="${XDG_CONFIG_HOME:-$HOME/.config}/lisp-mcp/host-lisp" why="" said=""
-  if [[ -z "$host" && -f "$file" ]]; then IFS= read -r host <"$file" || true; fi
-  [[ -n "$host" && "$host" != roswell ]] || return 0
-  if [[ "$host" != /* ]]; then why="not an absolute path"
-  elif [[ ! -f "$host" || ! -x "$host" ]]; then why="no such executable"
-  else
-    said="$("$host" --version 2>/dev/null </dev/null | head -n 1)" || said=""
-    [[ "$said" == "miser "?* ]] || why="not a Miser executable"
-  fi
-  if [[ -n "$why" ]]; then echo "lisp-mcp: host Lisp $host: $why; using Roswell's Lisp" >&2; return 0; fi
-  MISER="$host" MISER_KEY="$(printf '%s' "$said" | tr -c 'A-Za-z0-9.+_-' -)"
-}
-[[ -n "${LISP_MCP_BIN:-}" ]] || find_host
+MISER="" MISER_KEY=""   # MISER: the executable that hosts the server (empty: Roswell's Lisp)
+[[ -n "${LISP_MCP_BIN:-}" ]] ||
+  find_miser lisp-mcp "${LISP_MCP_HOST_LISP:-}" "${XDG_CONFIG_HOME:-$HOME/.config}/lisp-mcp/host-lisp"
 
 BIN="${LISP_MCP_BIN:-$CACHE/lisp-mcp-$VERSION${MISER_KEY:+-$MISER_KEY}}"
 STAMP="$BIN.stamp"

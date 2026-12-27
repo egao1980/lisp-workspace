@@ -57,7 +57,7 @@ Toplevel extension (redefinable like `defmethod`): `(defaction bank reset () (:g
 |------|-------|
 | `(+ a b)` `(= a b)` `(/= a b)` `(and …)` `(or …)` `(not a)` `(implies a b)` `(iff a b)` | infix / `not(a)` / `a.implies(b)` — nested binaries parenthesised |
 | `(setf x e …)` `(incf x [n])` `(decf x [n])` | `x' = e` (actions only; simultaneous) |
-| `(union a b)` `(in x s)` `(size s)` `(fold s init f)` `(map s f)` `(filter s f)` `(exists s f)` `(forall s f)` `(to a b)` `(get m k)` `(put m k v)` `(set-by m k f)` `(keys m)` `(map-by s f)` `(append l x)` `(head l)` `(tail l)` `(length l)` `(nth l i)` `(foldl l init f)` `(select l f)` | method style `a.union(b)` … |
+| `(union a b)` `(in x s)` `(size s)` `(fold s init f)` `(map s f)` `(filter s f)` `(exists s f)` `(forall s f)` `(to a b)` `(get m k)` `(put m k v)` (adds or replaces) `(set-key m k v)` `(set-by m k f)` (both need the key) `(keys m)` `(map-by s f)` `(append l x)` `(head l)` `(tail l)` `(length l)` `(nth l i)` `(foldl l init f)` `(select l f)` | method style `a.union(b)` … |
 | `(all …)` `(any …)` `(nondet (v (one-of s)) body)` | `all {}` / `any {}` / `nondet v = s.oneOf()` |
 | `(if c a [b])` `(let ((v e)) body)` `(lambda (x y) body)` `(match e ((busy n) body) (:idle body) (_ body))` | `if (c) a else b` / `val v = e` / `((x, y) => body)` / `match e { \| Busy(n) => … \| Idle => … \| _ => … }` |
 | `(set …)` `(list …)` `(tuple …)` `(map-lit (k v) …)` `(rec (a 1) (b 2))` `(field r a)` `(with r a v)` `(item tup 1)` `(map-of ((k s)) v)` | `Set(…)` `[…]` `(…)` `Map(k -> v)` `{ a: 1, b: 2 }` `r.a` `r.with("a", v)` `tup._1` `s.mapBy(k => v)` |

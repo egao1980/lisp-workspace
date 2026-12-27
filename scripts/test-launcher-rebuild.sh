@@ -24,7 +24,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$(mktemp -d "${TMPDIR:-/tmp}/launcher-rebuild.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" XDG_CACHE_HOME="$T/cache" FAKE_LOG="$T/log"
-unset XDG_CONFIG_HOME LISP_MCP_HOST_LISP LISP_MCP_BIN LISP_MCP_SOURCE CL_STACK_CODE_BIN CL_STACK_CODE_PROVIDERS CL_REPOSITORY_DEST ROSWELL_HOME
+unset XDG_CONFIG_HOME LISP_MCP_HOST_LISP LISP_MCP_BIN LISP_MCP_SOURCE LISP_MCP_HEAP_MB CL_STACK_CODE_BIN CL_STACK_CODE_PROVIDERS CL_REPOSITORY_DEST ROSWELL_HOME
 export LISP_MCP_VERSION=9.9.9 CL_STACK_CODE_VERSION=9.9.9
 mkdir -p "$HOME/.roswell/bin" "$HOME/.cl-repository-client/alexandria-1.0.1" "$XDG_CACHE_HOME"
 printf 'default.lisp\t0\tsbcl-bin\nsbcl-bin.version\t0\t2.4.11\n' >"$HOME/.roswell/config"
@@ -40,7 +40,7 @@ out="${LISP_MCP_OUTPUT:-}"
 [[ "${LISP_MCP_ACTION:-}" == install ]] && exit 0   # lisp-mcp.sh step 1 (install with the client)
 [[ -n "$out" ]] || { echo "fake ros: unexpected call" >&2; exit 3; }
 if [[ -n "${FAKE_HANG:-}" ]]; then echo half >"$out"; echo $$ >"$FAKE_HANG"; exec sleep 60; fi
-echo "build compression=${LISP_MCP_COMPRESSION:-}${CL_STACK_CODE_COMPRESSION:-}" >>"$FAKE_LOG"
+echo "build compression=${LISP_MCP_COMPRESSION:-}${CL_STACK_CODE_COMPRESSION:-} args=$*" >>"$FAKE_LOG"
 if [[ "${FAKE_BAD_BUILD:-0}" == 1 ]]; then
   printf '#!/bin/sh\necho "failed to allocate 1048576 bytes at 0x300100000" >&2\nexit 1\n' >"$out"
 else
@@ -156,6 +156,17 @@ owner="$(cd "$M.lock" 2>/dev/null && echo pid.*)"; owner="${owner#pid.}"
 check "lisp-mcp: a background build's lock names a live process" kill -0 "${owner:-0x}"
 kill -TERM "$owner" 2>/dev/null || true; kill -KILL "$(cat "$T/hang")" 2>/dev/null || true
 gone "$owner" || true; rm -rf "$M.lock" "$M".tmp.*
+
+# the heap size: in the build's command line and in the executable's name (#311)
+for heap in 4096 8000; do
+  exe="$M"; [[ "$heap" == 4096 ]] || exe="$M-heap$heap"
+  rm -f "$exe" "$exe.stamp"; : >"$FAKE_LOG"
+  LISP_MCP_HEAP_MB="$heap" "$HERE/lisp-mcp.sh" --build >/dev/null 2>&1 || true
+  check "lisp-mcp: a heap of $heap MB is built, in its own executable" [ -x "$exe" ]
+  check "lisp-mcp: a heap of $heap MB reaches the build" [ "$(count "--dynamic-space-size $heap ")" = 1 ]
+done
+status=0; LISP_MCP_HEAP_MB=8g "$HERE/lisp-mcp.sh" --which >/dev/null 2>&1 || status=$?
+check "lisp-mcp: a heap that is no number is refused" [ "$status" = 2 ]
 
 # the Lisp that hosts lisp-mcp (#306): a fake Miser that builds as the fake ros does
 F="$T/miser"; { echo '#!/usr/bin/env bash'

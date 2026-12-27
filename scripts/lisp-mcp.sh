@@ -9,7 +9,10 @@
 # Env: LISP_MCP_VERSION (OCI tag, default below), LISP_MCP_SOURCE=checkout (run the
 # workspace checkouts: for developing lisp-mcp itself), LISP_MCP_BIN (executable path),
 # LISP_MCP_COMPRESSION (the saved core: auto (default) = zstd when the SBCL has
-# :sb-core-compression, a number = that zstd level, no = uncompressed).
+# :sb-core-compression, a number = that zstd level, no = uncompressed),
+# LISP_MCP_HEAP_MB (the server's heap, fixed when the executable is saved: 4096;
+# running calls stop at half of it. Another size is another executable,
+# -heap<MB>; a Miser host ignores it; #311).
 # Sizes, lisp-mcp 0.16.0 on SBCL 2.6.11 arm64: 90 MB raw, 19 MB zstd; start
 # (--version or MCP initialize) ~200 ms raw, ~250 ms zstd (lisp-workspace#234).
 # The first start builds the executable (lisp-mcp and deps from ghcr.io over the
@@ -60,7 +63,11 @@ find_host() {  # sets MISER, the executable that hosts the server (empty: Roswel
 }
 [[ -n "${LISP_MCP_BIN:-}" ]] || find_host
 
-BIN="${LISP_MCP_BIN:-$CACHE/lisp-mcp-$VERSION${MISER_KEY:+-$MISER_KEY}}"
+HEAP_MB="${LISP_MCP_HEAP_MB:-4096}"
+[[ "$HEAP_MB" =~ ^[1-9][0-9]*$ ]] || { echo "lisp-mcp: LISP_MCP_HEAP_MB must be a number of megabytes, not $HEAP_MB" >&2; exit 2; }
+HEAP_KEY=""
+[[ -n "$MISER_KEY" || "$HEAP_MB" == 4096 ]] || HEAP_KEY="-heap$HEAP_MB"
+BIN="${LISP_MCP_BIN:-$CACHE/lisp-mcp-$VERSION${MISER_KEY:+-$MISER_KEY}$HEAP_KEY}"
 STAMP="$BIN.stamp"
 REGISTRY="$CACHE/registry-$VERSION.sexp"   # the private tree's ASDF source registry, written by the install step
 SOURCE="${LISP_MCP_SOURCE:-oci}"
@@ -115,7 +122,7 @@ probe() {  # does $BIN start? `--version`, stdin closed; its stderr goes to $PRO
 lisp() {  # lisp ACTION: one Lisp process running lisp-mcp-launch.lisp
   LISP_MCP_ACTION="$1" LISP_MCP_SOURCE="$SOURCE" LISP_MCP_VERSION="$VERSION" LISP_MCP_REGISTRY="$REGISTRY" \
     LISP_MCP_OUTPUT="${OUTPUT:-$BIN}" LISP_MCP_WORKSPACE="$WORKSPACE" LISP_MCP_ARGS="${JOINED:-}" LISP_MCP_CACHE="$CACHE" \
-    LISP_MCP_MISER="$MISER" ros +Q run -- --dynamic-space-size 4096 --non-interactive --load "$HERE/lisp-mcp-launch.lisp"
+    LISP_MCP_MISER="$MISER" ros +Q run -- --dynamic-space-size "$HEAP_MB" --non-interactive --load "$HERE/lisp-mcp-launch.lisp"
 }
 
 launch() {  # launch ACTION [args...]; ACTION build writes $OUTPUT (default $BIN)
@@ -133,7 +140,7 @@ launch() {  # launch ACTION [args...]; ACTION build writes $OUTPUT (default $BIN
 }
 
 exec_lisp() {  # the last process: it serves on this shell's stdin / stdout, or writes the executable
-  local command=(ros +Q run -- --dynamic-space-size 4096 --non-interactive --load)
+  local command=(ros +Q run -- --dynamic-space-size "$HEAP_MB" --non-interactive --load)
   [[ -z "$MISER" ]] || command=("$MISER" --)
   LISP_MCP_ACTION="$1" LISP_MCP_SOURCE="$SOURCE" LISP_MCP_VERSION="$VERSION" LISP_MCP_REGISTRY="$REGISTRY" \
     LISP_MCP_OUTPUT="${OUTPUT:-$BIN}" LISP_MCP_WORKSPACE="$WORKSPACE" LISP_MCP_ARGS="${JOINED:-}" LISP_MCP_CACHE="$CACHE" \

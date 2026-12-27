@@ -13,14 +13,15 @@
 #   - a changed OS / Lisp / client stamp re-probes a good executable without a rebuild;
 #   - a truncated executable is rebuilt;
 #   - a rebuild that still does not start fails after one build (no loop);
-#   - LISP_MCP_COMPRESSION / CL_STACK_CODE_COMPRESSION reach the dump (#234).
+#   - LISP_MCP_COMPRESSION / CL_STACK_CODE_COMPRESSION reach the dump (#234);
+#   - cl-stack-code: a build keeps other versions, --prune deletes them (#170).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$(mktemp -d "${TMPDIR:-/tmp}/launcher-rebuild.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" XDG_CACHE_HOME="$T/cache" FAKE_LOG="$T/log"
-unset LISP_MCP_BIN LISP_MCP_SOURCE CL_STACK_CODE_BIN CL_REPOSITORY_DEST ROSWELL_HOME
+unset LISP_MCP_BIN LISP_MCP_SOURCE CL_STACK_CODE_BIN CL_STACK_CODE_PROVIDERS CL_REPOSITORY_DEST ROSWELL_HOME
 export LISP_MCP_VERSION=9.9.9 CL_STACK_CODE_VERSION=9.9.9
 mkdir -p "$HOME/.roswell/bin" "$HOME/.cl-repository-client/alexandria-1.0.1" "$XDG_CACHE_HOME"
 printf 'default.lisp\t0\tsbcl-bin\nsbcl-bin.version\t0\t2.4.11\n' >"$HOME/.roswell/config"
@@ -107,6 +108,22 @@ run_case() {  # run_case NAME LAUNCHER BIN [launcher args]
 run_case lisp-mcp "$HERE/lisp-mcp.sh" "$XDG_CACHE_HOME/lisp-mcp/lisp-mcp-9.9.9" --root /r
 run_case cl-stack-code "$HERE/cl-stack-code.sh" \
   "$XDG_CACHE_HOME/cl-stack-code/cl-stack-code-9.9.9-sbcl-bin-2.4.11"
+
+# other versions' executables survive a build; --prune deletes them (#170)
+code() { "$HERE/cl-stack-code.sh" "$@" 2>"$T/err"; }
+C="$XDG_CACHE_HOME/cl-stack-code"
+touch "$C/cl-stack-code-9.8.0-sbcl-bin-2.4.11"{,.natives,.stamp} \
+  "$C/cl-stack-code-9.8.0-sbcl-bin-2.4.11+llama-cpp"{,.stamp} "$C/cl-stack-code-launch.lisp" \
+  "$C/cl-stack-code-9.8.0-sbcl-bin-2.4.11.tmp.1"
+code --build >/dev/null || true
+check "cl-stack-code: --build keeps another version" [ -f "$C/cl-stack-code-9.8.0-sbcl-bin-2.4.11.natives" ]
+out="$(code --prune)" || true
+check "cl-stack-code: --prune names what it deletes" [ "$out" = "removed $C/cl-stack-code-9.8.0-sbcl-bin-2.4.11" ]
+check "cl-stack-code: --prune keeps this version, other providers, the driver and a build under way" \
+  [ "$(cd "$C" && printf "%s\n" cl-stack-code-* | LC_ALL=C sort | tr "\n" " ")" = "cl-stack-code-9.8.0-sbcl-bin-2.4.11+llama-cpp cl-stack-code-9.8.0-sbcl-bin-2.4.11+llama-cpp.stamp cl-stack-code-9.8.0-sbcl-bin-2.4.11.tmp.1 cl-stack-code-9.9.9-sbcl-bin-2.4.11 cl-stack-code-9.9.9-sbcl-bin-2.4.11.stamp cl-stack-code-launch.lisp " ]
+status=0; CL_STACK_CODE_PROVIDERS=llama-cpp code --prune >/dev/null || status=$?
+check "cl-stack-code: --prune with nothing built deletes nothing" \
+  [ "$status:$(cd "$C" && echo *+llama-cpp)" = "2:cl-stack-code-9.8.0-sbcl-bin-2.4.11+llama-cpp" ]
 
 if [[ $fails -gt 0 ]]; then echo "$fails failed"; exit 1; fi
 echo "all passed"

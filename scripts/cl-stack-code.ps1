@@ -8,6 +8,8 @@
 #   cl-stack-code.ps1 --acp [args] serve the Agent Client Protocol for editors (needs >= 0.11.0)
 #   cl-stack-code.ps1 --build      install cl-stack-code from ghcr.io and write the executable
 #   cl-stack-code.ps1 --which      print the executable path (building it when missing)
+#   cl-stack-code.ps1 --prune      delete the executables of other versions and Lisps; a build
+#                                  keeps them, as an editor's configuration may name one
 #
 # Env: CL_STACK_CODE_VERSION (OCI tag, default below), CL_STACK_CODE_BIN (executable path),
 # CL_STACK_CODE_PROVIDERS (in-process model providers to install with it: "llama-cpp",
@@ -174,18 +176,25 @@ function Set-Executable([string]$From) {   # $From becomes $Bin; a running $Bin 
   Move-Item -Force -LiteralPath $From -Destination $Bin
 }
 
-function Remove-OldExecutables {   # older executables (other versions or Lisps) with the same providers are dead weight
-  if ($env:CL_STACK_CODE_BIN) { return }
+function Remove-OtherExecutables {   # delete the executables (and their sidecars) of other versions and Lisps, same providers
+  if ($env:CL_STACK_CODE_BIN) { Die "--prune is for the executables in $Cache; CL_STACK_CODE_BIN names one elsewhere" }
+  if (-not (Test-Path -LiteralPath $Bin -PathType Leaf)) { Die "--prune keeps $Bin, which is not built yet: run --build first" }
   $name = Split-Path -Leaf $Bin
   $suffix = Get-ProvidersSuffix
   foreach ($f in @(Get-ChildItem -File -Force -LiteralPath $Cache -Filter 'cl-stack-code-*' -ErrorAction SilentlyContinue)) {
     $n = $f.Name
-    if ($n -ceq $name -or $n.StartsWith("$name.", [StringComparison]::Ordinal) -or $n.EndsWith('.lock') -or $n -ceq 'cl-stack-code-launch.lisp') { continue }
-    if ($suffix) {
-      $base = $n -replace '\.(natives|stamp)$', ''
-      if (-not $base.EndsWith("$suffix$ExeSuffix", [StringComparison]::Ordinal)) { continue }
-    } elseif ($n.Contains('+')) { continue }
+    $base = $n -creplace '\.(natives|stamp)$', ''
+    # the build driver, and the files of a build under way
+    if ($n -clike '*.lisp' -or $n -clike '*.tmp.*' -or $n -clike '*.registry' -or $base -ceq $name) { continue }
+    # other provider sets are other executables
+    $plus = $base.IndexOf('+')
+    $has = if ($plus -ge 0) { $base.Substring($plus) } else { '' }
+    if ($ExeSuffix -and $has.EndsWith($ExeSuffix)) { $has = $has.Substring(0, $has.Length - $ExeSuffix.Length) }
+    if ($has -cne $suffix) { continue }
     Remove-Item -Force -LiteralPath $f.FullName -ErrorAction SilentlyContinue
+    if ($n -ceq $base) {
+      if (Test-Path -LiteralPath $f.FullName) { Write-Err "cl-stack-code: cannot remove $($f.FullName) (running?)" } else { "removed $($f.FullName)" }
+    }
   }
 }
 
@@ -209,7 +218,6 @@ function Invoke-Build {   # build $Bin once: under a lock, into a temporary file
       if ($status -eq 0 -and (Test-Path -LiteralPath $tmp -PathType Leaf)) {
         Set-Executable $tmp
         if (Test-Path -LiteralPath "$tmp.natives") { Move-Item -Force -LiteralPath "$tmp.natives" -Destination $Natives } else { Remove-Item -Force -LiteralPath $Natives -ErrorAction SilentlyContinue }
-        Remove-OldExecutables
       } else {
         if ($status -eq 0) { $status = 1 }
         Write-Err "cl-stack-code: build failed (exit $status)"
@@ -259,6 +267,9 @@ switch -CaseSensitive ($(if ($a.Count) { $a[0] } else { '' })) {
   '--which' {
     if (-not (Confirm-Bin)) { exit 1 }
     $Bin; exit 0
+  }
+  '--prune' {
+    Remove-OtherExecutables; exit 0
   }
   '--acp' {
     if (-not (Test-VersionGe $Version $AcpMin)) {

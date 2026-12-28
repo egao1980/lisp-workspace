@@ -46,7 +46,7 @@ WORKSPACE="$(cd "$HERE/../.." && pwd)"
 . "$HERE/launcher-lock.sh"
 # shellcheck source=scripts/launcher-host.sh
 . "$HERE/launcher-host.sh"
-VERSION="${LISP_MCP_VERSION:-0.38.0}"
+VERSION="${LISP_MCP_VERSION:-0.37.1}"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/lisp-mcp"
 
 MISER="" MISER_KEY=""   # MISER: the executable that hosts the server (empty: Roswell's Lisp)
@@ -196,9 +196,6 @@ ensure_bin() {  # make $BIN an executable that starts: build it when missing, re
 # Env: LISP_MCP_PORT (7391), LISP_MCP_SERVER_ROOT ($HOME: the bound; sessions
 # narrow it with Lisp-Mcp-Root), LISP_MCP_SERVER_ROOTS (more bounds, ':'-separated), LISP_MCP_STATE_DIR, LISP_MCP_START_TIMEOUT (60 s),
 # LISP_MCP_LOG_MAX (10 MB: the log moves to server.log.1 at start past that),
-# LISP_MCP_SAVE_IDLE (3600: seconds without a call until an image goes to disk, into images/
-# in the state directory, and comes back with the next call, lisp-mcp#220; off: it stays in
-# memory, as on Windows),
 # LISP_MCP_ORPHAN_TIMEOUT (14400: seconds after a session's last call until the images
 # of an ended session are stopped, lisp-mcp#219; off: kept),
 # LISP_MCP_INDEX_CACHE (index/ in the cache directory: the code index on disk,
@@ -213,7 +210,6 @@ for r in "${_more[@]+"${_more[@]}"}"; do if [[ -n "$r" ]]; then ROOT_ARGS+=(--ro
 START_TIMEOUT="${LISP_MCP_START_TIMEOUT:-60}"
 LOG_MAX="${LISP_MCP_LOG_MAX:-10485760}"
 ORPHAN_TIMEOUT="${LISP_MCP_ORPHAN_TIMEOUT:-14400}"
-SAVE_IDLE="${LISP_MCP_SAVE_IDLE:-3600}"
 INDEX_CACHE="${LISP_MCP_INDEX_CACHE:-$CACHE/index}"
 if [[ "$INDEX_CACHE" == off ]]; then INDEX_CACHE=""; unset LISP_MCP_INDEX_CACHE; fi   # the server reads it too
 S_LOG="$STATE_DIR/server.log" S_PID="$STATE_DIR/server.pid" S_PORT="$STATE_DIR/server.port"
@@ -310,8 +306,7 @@ start_locked() {  # server_start's work, under the lock
   [[ ! -s "$S_EXIT" ]] || note "$(last_end)"
   rm -f "$S_EXIT"
   note "starting $BIN on 127.0.0.1:$PORT (root $SERVER_ROOT${LISP_MCP_SERVER_ROOTS:+:$LISP_MCP_SERVER_ROOTS})"
-  local orphan=() index=() idle=()
-  [[ "$SAVE_IDLE" != off ]] && idle=(--save-idle "$SAVE_IDLE" --image-dir "$STATE_DIR/images")
+  local orphan=() index=()
   [[ -n "$INDEX_CACHE" ]] && index=(--index-cache "$INDEX_CACHE")
   [[ "$ORPHAN_TIMEOUT" != off ]] && orphan=(--orphan-timeout "$ORPHAN_TIMEOUT")
   local cmd=("$BIN")
@@ -319,7 +314,7 @@ start_locked() {  # server_start's work, under the lock
   # a shell waits for the server and writes its exit status, unless `stop` took the pid file first
   ( trap '' HUP
     nohup "${cmd[@]}" --transport http --host 127.0.0.1 --port "$PORT" "${ROOT_ARGS[@]}" \
-          --token-file "$S_TOKEN" --log "$S_LOG" "${index[@]+"${index[@]}"}" "${orphan[@]+"${orphan[@]}"}" "${idle[@]+"${idle[@]}"}" &
+          --token-file "$S_TOKEN" --log "$S_LOG" "${index[@]+"${index[@]}"}" "${orphan[@]+"${orphan[@]}"}" &
     pid=$! code=0; echo "$pid" >"$S_PID"
     wait "$pid" || code=$?
     [[ "$(cat "$S_PID" 2>/dev/null)" != "$pid" ]] || echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $code" >"$S_EXIT"

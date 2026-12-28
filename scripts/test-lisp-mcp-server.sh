@@ -24,7 +24,7 @@ PORT="$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, Loc
 export LISP_MCP_STATE_DIR="$T/state" LISP_MCP_PORT="$PORT" LISP_MCP_BIN="$T/fake-lisp-mcp"
 export LISP_MCP_VERSION=9.9.9 LISP_MCP_START_TIMEOUT=20 LISP_MCP_ROOT="$T/project"
 export LISP_MCP_SERVER_ROOTS="$T/x1:$T/x2"
-unset LISP_MCP_SOURCE LISP_MCP_INDEX_CACHE LISP_MCP_ORPHAN_TIMEOUT
+unset LISP_MCP_SOURCE LISP_MCP_INDEX_CACHE LISP_MCP_ORPHAN_TIMEOUT LISP_MCP_SAVE_IDLE
 export XDG_CACHE_HOME="$T/cache"
 mkdir -p "$T/project"
 
@@ -56,6 +56,7 @@ check "the server gets --transport http, the port and the token file" \
 check "LISP_MCP_SERVER_ROOTS: one --root each, after the first" grep -q -- "--root $T/x1 --root $T/x2 --token-file" "$T/starts"
 check "the code index is kept in the cache directory" grep -q -- "--index-cache $T/cache/lisp-mcp/index" "$T/starts"
 check "images of ended sessions are stopped after 4 h" grep -q -- "--orphan-timeout 14400" "$T/starts"
+check "idle images go to the state directory after 1 h" grep -q -- "--save-idle 3600 --image-dir $T/state/images" "$T/starts"
 check "token file is 0600" bash -c "[[ \$(ls -l '$T/state/token' | cut -c1-10) == -rw------- ]]"
 check "token is 64 hex digits" grep -Eq '^[0-9a-f]{64}$' "$T/state/token"
 check "status says up" bash -c "'$L' server status | grep -q 'lisp-mcp 9.9.9: up'"
@@ -75,11 +76,12 @@ check "stop" bash -c "'$L' server stop | grep -q stopped"
 check "status after stop says down" bash -c "! '$L' server status >/dev/null"
 sleep 0.5
 echo 999999 >"$T/state/server.pid"
-export LISP_MCP_INDEX_CACHE=off LISP_MCP_ORPHAN_TIMEOUT=off
+export LISP_MCP_INDEX_CACHE=off LISP_MCP_ORPHAN_TIMEOUT=off LISP_MCP_SAVE_IDLE=off
 check "a stale pid file is replaced on start" bash -c "'$L' server start >/dev/null && [[ \$(wc -l <'$T/starts' | tr -d ' ') == 2 ]]"
 check "LISP_MCP_INDEX_CACHE=off: no index on disk" bash -c "! tail -1 '$T/starts' | grep -q -- --index-cache"
 check "LISP_MCP_ORPHAN_TIMEOUT=off: images are kept" bash -c "! tail -1 '$T/starts' | grep -q -- --orphan-timeout"
-unset LISP_MCP_INDEX_CACHE LISP_MCP_ORPHAN_TIMEOUT
+check "LISP_MCP_SAVE_IDLE=off: images stay in memory" bash -c "! tail -1 '$T/starts' | grep -q -- --save-idle"
+unset LISP_MCP_INDEX_CACHE LISP_MCP_ORPHAN_TIMEOUT LISP_MCP_SAVE_IDLE
 check "headers while up print only JSON" bash -c "'$L' server headers | head -c1 | grep -q '{'"
 "$L" server stop >/dev/null
 

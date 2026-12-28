@@ -23,7 +23,7 @@ $Port = $probe.LocalEndpoint.Port; $probe.Stop()
 
 $env:LISP_MCP_STATE_DIR = "$T/state"; $env:LISP_MCP_PORT = "$Port"; $env:LISP_MCP_VERSION = '9.9.9'
 $env:LISP_MCP_START_TIMEOUT = '20'; $env:LISP_MCP_ROOT = "$T/project"; $env:LISP_MCP_SOURCE = $null
-$env:LISP_MCP_SERVER_ROOTS = "$T\x1;$T\x2"; $env:LISP_MCP_INDEX_CACHE = $null; $env:LISP_MCP_ORPHAN_TIMEOUT = $null; $env:XDG_CACHE_HOME = "$T\cache"
+$env:LISP_MCP_SERVER_ROOTS = "$T\x1;$T\x2"; $env:LISP_MCP_INDEX_CACHE = $null; $env:LISP_MCP_ORPHAN_TIMEOUT = $null; $env:LISP_MCP_SAVE_IDLE = $null; $env:XDG_CACHE_HOME = "$T\cache"
 $env:FAKE_VERSION = '9.9.9'; $env:FAKE_PORT = "$Port"; $env:FAKE_STARTS = "$T/starts"; $env:FAKE_HANG = "$T/hang"; $env:FAKE_IMAGE = "$T/image"
 
 # The fake: records each start, then answers every request with its version. A .cmd shim, so
@@ -68,6 +68,7 @@ try {
   Check 'LISP_MCP_SERVER_ROOTS: one --root each, after the first' { (Get-Content -LiteralPath "$T/starts" -Raw).Contains("--root $T\x1 --root $T\x2 --token-file") }
   Check 'the code index is kept in the cache directory' { (Get-Content -LiteralPath "$T/starts" -Raw).Contains("--index-cache $T\cache\lisp-mcp\index") }
   Check 'images of ended sessions are stopped after 4 h' { (Get-Content -LiteralPath "$T/starts" -Raw).Contains('--orphan-timeout 14400') }
+  Check 'idle images stay in memory on Windows' { (Get-Content -LiteralPath "$T/starts" -Raw).Contains('--save-idle') -ne $IsWindows }
   Check 'token is readable by its owner only' {
     $acl = Get-Acl -LiteralPath "$T/state/token"
     $acl.AreAccessRulesProtected -and @($acl.Access).Count -eq 1 -and

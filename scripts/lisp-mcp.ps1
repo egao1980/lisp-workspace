@@ -34,7 +34,7 @@ $Here = $PSScriptRoot
 $Workspace = (Resolve-Path (Join-Path $Here '../..')).ProviderPath
 . (Join-Path $Here 'launcher-lock.ps1')
 $UserHome = if ($env:HOME) { $env:HOME } else { $HOME }
-$Version = if ($env:LISP_MCP_VERSION) { $env:LISP_MCP_VERSION } else { '0.38.0' }
+$Version = if ($env:LISP_MCP_VERSION) { $env:LISP_MCP_VERSION } else { '0.37.1' }
 $Cache = Join-Path $(if ($env:XDG_CACHE_HOME) { $env:XDG_CACHE_HOME } else { Join-Path $UserHome '.cache' }) 'lisp-mcp'
 $ExeSuffix = if ($IsWindows) { '.exe' } else { '' }
 $HeapMb = if ($env:LISP_MCP_HEAP_MB) { $env:LISP_MCP_HEAP_MB } elseif ($IsWindows) { '32768' } else { '4096' }
@@ -215,9 +215,6 @@ function Confirm-Bin {   # make $Bin an executable that starts: build it when mi
 # narrow it with Lisp-Mcp-Root), LISP_MCP_SERVER_ROOTS (more bounds, ';'-separated; Windows default:
 # the starting project's drive when it is outside $HOME), LISP_MCP_STATE_DIR, LISP_MCP_START_TIMEOUT (60 s),
 # LISP_MCP_LOG_MAX (10 MB: the log moves to server.log.1 at start past that),
-# LISP_MCP_SAVE_IDLE (3600: seconds without a call until an image goes to disk, into images/
-# in the state directory, and comes back with the next call, lisp-mcp#220; off: it stays in
-# memory, as on Windows),
 # LISP_MCP_ORPHAN_TIMEOUT (14400: seconds after a session's last call until the images
 # of an ended session are stopped, lisp-mcp#219; off: kept),
 # LISP_MCP_INDEX_CACHE (index/ in the cache directory: the code index on disk,
@@ -242,8 +239,6 @@ elseif ($IsWindows) {
   if (-not $full.StartsWith($base, [StringComparison]::OrdinalIgnoreCase)) { $ServerRoots += [IO.Path]::GetPathRoot($full) }
 }
 $StartTimeout = if ($env:LISP_MCP_START_TIMEOUT) { [int]$env:LISP_MCP_START_TIMEOUT } else { 60 }
-# images cannot be saved on Windows yet (cl-stack-micro#5)
-$SaveIdle = if ($env:LISP_MCP_SAVE_IDLE) { $env:LISP_MCP_SAVE_IDLE } elseif ($IsWindows) { 'off' } else { '3600' }
 $OrphanTimeout = if ($env:LISP_MCP_ORPHAN_TIMEOUT) { $env:LISP_MCP_ORPHAN_TIMEOUT } else { '14400' }
 $IndexCache = if ($env:LISP_MCP_INDEX_CACHE) { $env:LISP_MCP_INDEX_CACHE } else { Join-Path $Cache 'index' }
 if ($IndexCache -ceq 'off') { $IndexCache = ''; Remove-Item Env:LISP_MCP_INDEX_CACHE }   # the server reads it too
@@ -388,7 +383,6 @@ function Start-Locked {   # Start-Server's work, under the lock
   $argv += '--token-file', $SToken, '--log', $SLog
   if ($IndexCache) { $argv += '--index-cache', $IndexCache }
   if ($OrphanTimeout -cne 'off') { $argv += '--orphan-timeout', $OrphanTimeout }
-  if ($SaveIdle -cne 'off') { $argv += '--save-idle', $SaveIdle, '--image-dir', (Join-Path $StateDir 'images') }
   $exe = $Bin
   if ($Source -ceq 'checkout') { $exe = (Get-Process -Id $PID).Path; $argv = @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath) + $argv }   # loads the checkouts on each start
   # cmd /c keeps the server's stdout and stderr in server.out (a crash before it opens --log shows there;

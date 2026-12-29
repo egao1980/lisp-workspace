@@ -46,7 +46,7 @@ WORKSPACE="$(cd "$HERE/../.." && pwd)"
 . "$HERE/launcher-lock.sh"
 # shellcheck source=scripts/launcher-host.sh
 . "$HERE/launcher-host.sh"
-VERSION="${LISP_MCP_VERSION:-0.38.1}"
+VERSION="${LISP_MCP_VERSION:-0.38.2}"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/lisp-mcp"
 
 MISER="" MISER_KEY=""   # MISER: the executable that hosts the server (empty: Roswell's Lisp)

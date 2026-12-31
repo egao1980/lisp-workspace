@@ -179,7 +179,10 @@ ensure_bin() {  # make $BIN an executable that starts: build it when missing, re
 # --- One server for every session (lisp-mcp >= 0.22.0, lisp-mcp#118) ---------
 # `lisp-mcp.sh server CMD` runs one long-lived lisp-mcp over HTTP on loopback
 # for every client session; clients connect by URL (/mcp all tools, /code,
-# /image). State: $STATE_DIR (pid, port, version, token 0600, log, lock).
+# /image). State: $STATE_DIR (pid, its start time, port, version, token 0600, log, lock).
+# A pid counts as the server only with the start time recorded for it: the system gives the
+# number of a process that ended to another program (#326). Any other pid file is stale: status
+# says down, start starts, stop and restart kill nothing.
 #   start     start it unless it answers; safe when several callers race (lock).
 #             A live server that does not answer is waited for, never replaced;
 #             a port that another process holds is an error that names it
@@ -218,12 +221,34 @@ INDEX_CACHE="${LISP_MCP_INDEX_CACHE:-$CACHE/index}"
 if [[ "$INDEX_CACHE" == off ]]; then INDEX_CACHE=""; unset LISP_MCP_INDEX_CACHE; fi   # the server reads it too
 S_LOG="$STATE_DIR/server.log" S_PID="$STATE_DIR/server.pid" S_PORT="$STATE_DIR/server.port"
 S_VER="$STATE_DIR/server.version" S_TOKEN="$STATE_DIR/token" S_LOCK="$STATE_DIR/server.lock"
+S_START="$STATE_DIR/server.start"   # "PID START": which process of that number it is
 S_EXIT="$STATE_DIR/server.exit"   # when and how a server ended by itself: "TIME STATUS" (lisp-mcp#192)
 
 health() { curl -s -m "${1:-2}" "http://127.0.0.1:$PORT/health" 2>/dev/null || true; }
 server_up() { [[ "$(health)" == "lisp-mcp "* ]]; }
 running_version() { health | awk '{ print $2 }'; }
-pid_alive() { [[ -s "$S_PID" ]] && kill -0 "$(cat "$S_PID")" 2>/dev/null; }
+start_key() {  # start_key PID: "PID START", the same through an exec; empty when there is no such process
+  local s="" t=""
+  if [[ -r /proc/self/stat ]]; then          # Linux: clock ticks since boot (the time ps prints moves with the clock)
+    s="$(cat "/proc/$1/stat" 2>/dev/null)" || return 0
+    s="${s##*) }"                            # after the name, which may hold spaces
+    t="$(awk '{ print $20 }' <<<"$s")-$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
+  else t="$(LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null | awk '{ $1 = $1; print }')" || return 0; fi
+  [[ -z "$t" ]] || echo "$1 $t"
+}
+pid_alive() {  # does the pid file name our server, and does it run? Not when another program has that pid now
+  local pid key recorded="" args
+  pid="$(cat "$S_PID" 2>/dev/null)" || return 1
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  key="$(start_key "$pid")"
+  [[ -n "$key" ]] || return 1
+  [[ ! -f "$S_START" ]] || recorded="$(cat "$S_START")"
+  if [[ "$recorded" == "$pid "* ]]; then [[ "$recorded" == "$key" ]]; return; fi
+  # no start time for this pid (a launcher before #326 wrote it): our server has this token file on its
+  # command line, or loads the checkouts
+  args="$(ps -ww -o args= -p "$pid" 2>/dev/null)" || return 1
+  [[ "$args" == *"--token-file $S_TOKEN "* || "$args" == *"$HERE/lisp-mcp-launch.lisp"* ]]
+}
 note() { mkdir -p "$STATE_DIR" && printf '%s lisp-mcp.sh: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$S_LOG"; }
 
 port_holder() {  # who listens on $PORT, for a message; empty when nobody does (or neither lsof nor ss is there)
@@ -300,7 +325,7 @@ start_locked() {  # server_start's work, under the lock
   local i holder=""
   for ((i = 0; i < 12; i++)); do holder="$(port_holder)"; [[ -n "$holder" ]] || break; sleep 0.25; done
   if [[ -n "$holder" ]]; then echo "lisp-mcp: port $PORT is held by $holder; nothing started" >&2; return 1; fi
-  rm -f "$S_PID"                             # stale: the process is gone
+  rm -f "$S_PID" "$S_START"                  # stale: the process is gone, or not ours
   if [[ "$SOURCE" != checkout && -z "${LISP_MCP_BIN_OVERRIDE:-}" ]]; then
     ensure_bin >>"$S_LOG" 2>&1 || { echo "lisp-mcp: the build failed; see $S_LOG" >&2; return 1; }
   fi
@@ -320,7 +345,7 @@ start_locked() {  # server_start's work, under the lock
   ( trap '' HUP
     nohup "${cmd[@]}" --transport http --host 127.0.0.1 --port "$PORT" "${ROOT_ARGS[@]}" \
           --token-file "$S_TOKEN" --log "$S_LOG" "${index[@]+"${index[@]}"}" "${orphan[@]+"${orphan[@]}"}" "${idle[@]+"${idle[@]}"}" &
-    pid=$! code=0; echo "$pid" >"$S_PID"
+    pid=$! code=0; start_key "$pid" >"$S_START"; echo "$pid" >"$S_PID"
     wait "$pid" || code=$?
     [[ "$(cat "$S_PID" 2>/dev/null)" != "$pid" ]] || echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $code" >"$S_EXIT"
   ) </dev/null >>"$S_LOG" 2>&1 &
@@ -331,18 +356,21 @@ start_locked() {  # server_start's work, under the lock
 }
 
 server_stop() {
-  pid_alive || { rm -f "$S_PID"; echo "lisp-mcp: not running"; return 0; }
-  local pid i; pid="$(cat "$S_PID")"
-  rm -f "$S_PID"                             # first: an end that was asked for is no crash to tell of
-  kill -TERM "$pid" 2>/dev/null || true
-  for ((i = 0; i < 40; i++)); do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
-  kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+  pid_alive || { rm -f "$S_PID" "$S_START"; echo "lisp-mcp: not running"; return 0; }
+  local pid key i; pid="$(cat "$S_PID")"; key="$(start_key "$pid")"
+  rm -f "$S_PID" "$S_START"                  # first: an end that was asked for is no crash to tell of
+  if [[ -n "$key" ]]; then
+    kill -TERM "$pid" 2>/dev/null || true
+    for ((i = 0; i < 40; i++)); do [[ "$(start_key "$pid")" == "$key" ]] || break; sleep 0.25; done
+    [[ "$(start_key "$pid")" != "$key" ]] || kill -KILL "$pid" 2>/dev/null || true
+  fi
   note "stopped pid $pid"; echo "lisp-mcp: stopped pid $pid"
 }
 
 server_status() {
   if server_up; then
-    echo "lisp-mcp $(running_version): up on http://127.0.0.1:$PORT/ (/mcp, /code, /image), pid $(cat "$S_PID" 2>/dev/null || echo '?')"
+    local pid='?'; if pid_alive; then pid="$(cat "$S_PID")"; fi
+    echo "lisp-mcp $(running_version): up on http://127.0.0.1:$PORT/ (/mcp, /code, /image), pid $pid"
     echo "  log $S_LOG; token $S_TOKEN; root $SERVER_ROOT${LISP_MCP_SERVER_ROOTS:+:$LISP_MCP_SERVER_ROOTS}"
     version_note
   elif pid_alive; then                       # busy (a long GC) or hung: ask once more, with patience

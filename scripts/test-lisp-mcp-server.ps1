@@ -9,7 +9,7 @@
 #   pwsh scripts/test-lisp-mcp-server.ps1
 #
 # Checks: three starts at once start one server; status; headers JSON (token, root); a stale
-# pid file; a version newer than the running server is told, not acted on; stop; the token is
+# pid file, also one whose pid now belongs to another program (#326); a version newer than the running server is told, not acted on; stop; the token is
 # readable by its owner only; the reason of an exit is kept; a busy server and a taken port.
 
 $ErrorActionPreference = 'Stop'
@@ -57,6 +57,15 @@ function Invoke-L { $out = & $Pwsh -NoProfile -NonInteractive -File $L @args 2>&
 function Get-Starts { if (Test-Path -LiteralPath "$T/starts") { @(Get-Content -LiteralPath "$T/starts").Count } else { 0 } }
 
 try {
+  # the start lock and the build lock: one of several callers at once gets it (#327)
+  $lockFile = Join-Path $PSScriptRoot 'launcher-lock.ps1'
+  $won = 1..60 | ForEach-Object {
+    $dir = "$T/lock$_"; $gate = [Threading.Barrier]::new(4)
+    @(1..4 | ForEach-Object -ThrottleLimit 4 -Parallel { . $using:lockFile; ($using:gate).SignalAndWait(); New-LockDirectory $using:dir } | Where-Object { $_ }).Count
+  }
+  Check 'four callers at once: one gets the lock, 60 times' { @($won | Where-Object { $_ -eq 1 }).Count -eq 60 }
+  Check 'and the others leave nothing' { @(Get-ChildItem -LiteralPath $T -Filter 'lock*.new.*').Count -eq 0 }
+
   # three at once
   $jobs = 1..3 | ForEach-Object { Start-ThreadJob -ScriptBlock { & $using:Pwsh -NoProfile -NonInteractive -File $using:L server start *> $null; $LASTEXITCODE } }
   $codes = @($jobs | Wait-Job | Receive-Job)
@@ -106,6 +115,42 @@ try {
   Check 'headers while up print only JSON' { (Invoke-L server headers).Out.StartsWith('{') }
   $null = Invoke-L server stop
 
+  # the pid in server.pid now belongs to another program (#326): the decoy, a cmd as the server's wrapper is one
+  $decoy = Start-Process -FilePath $env:ComSpec -ArgumentList '/d /c "ping.exe -n 600 127.0.0.1 >nul"' -WindowStyle Hidden -PassThru
+  for ($i = 0; $i -lt 40 -and -not $decoyChild; $i++) {
+    Start-Sleep -Milliseconds 250
+    $decoyChild = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($decoy.Id) AND Name='PING.EXE'" | ForEach-Object { [Diagnostics.Process]::GetProcessById($_.ProcessId) }
+  }
+  $alive = { -not $decoy.HasExited -and $decoyChild -and -not $decoyChild.HasExited }
+  $env:LISP_MCP_START_TIMEOUT = '5'
+  foreach ($case in @{ Name = 'no start time recorded'; Start = $null }, @{ Name = 'another start time recorded'; Start = "$($decoy.Id) 1" }) {
+    $reuse = {
+      [IO.File]::WriteAllText("$T/state/server.pid", "$($decoy.Id)`n")
+      if ($case.Start) { [IO.File]::WriteAllText("$T/state/server.start", "$($case.Start)`n") } else { Remove-Item -Force -LiteralPath "$T/state/server.start" -ErrorAction SilentlyContinue }
+    }
+    & $reuse
+    Check "reused pid, $($case.Name): status says down" { $r = Invoke-L server status; $r.Code -eq 1 -and $r.Out.Contains('down on port') }
+    Check "reused pid, $($case.Name): stop says not running and drops the pid file" { (Invoke-L server stop).Out.Contains('not running') -and -not (Test-Path -LiteralPath "$T/state/server.pid") }
+    Check "reused pid, $($case.Name): stop kills nothing" $alive
+    & $reuse; $n = Get-Starts
+    Check "reused pid, $($case.Name): start starts" { (Invoke-L server start).Code -eq 0 -and (Get-Starts) -eq $n + 1 }
+    $null = Invoke-L server stop; & $reuse; $n = Get-Starts
+    Check "reused pid, $($case.Name): restart starts" { (Invoke-L server restart).Code -eq 0 -and (Get-Starts) -eq $n + 1 }
+    Check "reused pid, $($case.Name): start and restart kill nothing" $alive
+    & $reuse
+    Check "reused pid, $($case.Name): status of a server that is up does not claim it" { $r = Invoke-L server status; $r.Code -eq 0 -and $r.Out.Contains('pid ?') }
+    Get-Process pwsh | Where-Object { $_.CommandLine -like "*$T*fake.ps1*" } | ForEach-Object { $_.Kill() }; Start-Sleep -Milliseconds 500
+  }
+  # a server started by an older launcher has no server.start: still known by its command line
+  $null = Invoke-L server start
+  Remove-Item -Force -LiteralPath "$T/state/server.start" -ErrorAction SilentlyContinue
+  [IO.File]::WriteAllText("$T/hang", '')
+  Check 'a server of an older launcher that does not answer is not down (exit 3)' { (Invoke-L server status).Code -eq 3 }
+  Remove-Item -LiteralPath "$T/hang"
+  Check 'and stop ends it' { (Invoke-L server stop).Out.Contains('stopped') -and (Invoke-L server status).Code -eq 1 }
+  Check 'the other program is still there at the end' $alive
+  $env:LISP_MCP_START_TIMEOUT = '20'
+
   # headers when down: start in the background, JSON at once
   Check 'headers when down start it' { $o = Invoke-L server headers; $o.Out.StartsWith('{') -and $(Start-Sleep 1; (Invoke-L server status).Code -eq 0) }
   $null = Invoke-L server stop
@@ -143,6 +188,7 @@ try {
   } finally { $held.Stop() }
 } finally {
   if ($image -and -not $image.HasExited) { $image.Kill() }
+  foreach ($p in $decoyChild, $decoy) { if ($p -and -not $p.HasExited) { try { $p.Kill() } catch { } } }
   if (Test-Path -LiteralPath "$T/state/server.pid") { try { [Diagnostics.Process]::GetProcessById([int](Get-Content -LiteralPath "$T/state/server.pid")).Kill($true) } catch { } }
   Get-Process pwsh -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*$T*" } | ForEach-Object { try { $_.Kill($true) } catch { } }
   Remove-Item -Recurse -Force -LiteralPath $T -ErrorAction SilentlyContinue

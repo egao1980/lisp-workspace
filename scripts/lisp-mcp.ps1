@@ -197,7 +197,10 @@ function Confirm-Bin {   # make $Bin an executable that starts: build it when mi
 # --- One server for every session (lisp-mcp >= 0.22.0, lisp-mcp#118) ---------
 # `lisp-mcp.ps1 server CMD` runs one long-lived lisp-mcp over HTTP on loopback
 # for every client session; clients connect by URL (/mcp all tools, /code,
-# /image). State: $StateDir (pid, port, version, token (owner-only), log, lock).
+# /image). State: $StateDir (pid, its start time, port, version, token (owner-only), log, lock).
+# A pid counts as the server only with the start time recorded for it: the system gives the
+# number of a process that ended to another program (#326). Any other pid file is stale: status
+# says down, start starts, stop and restart kill nothing.
 #   start     start it unless it answers; safe when several callers race (lock).
 #             A live server that does not answer is waited for, never replaced;
 #             a port that another process holds is an error that names it
@@ -249,6 +252,7 @@ $IndexCache = if ($env:LISP_MCP_INDEX_CACHE) { $env:LISP_MCP_INDEX_CACHE } else 
 if ($IndexCache -ceq 'off') { $IndexCache = ''; Remove-Item Env:LISP_MCP_INDEX_CACHE }   # the server reads it too
 $LogMax = if ($env:LISP_MCP_LOG_MAX) { [long]$env:LISP_MCP_LOG_MAX } else { 10485760 }
 $SLog = Join-Path $StateDir 'server.log'; $SPid = Join-Path $StateDir 'server.pid'; $SPort = Join-Path $StateDir 'server.port'
+$SStart = Join-Path $StateDir 'server.start'   # "PID START": which process of that number it is
 $SOut = Join-Path $StateDir 'server.out'; $SExit = Join-Path $StateDir 'server.exit'; $SVer = Join-Path $StateDir 'server.version'; $SToken = Join-Path $StateDir 'token'; $SLock = Join-Path $StateDir 'server.lock'
 $LogErrors = $false   # a background start: errors go to the server log, nobody reads its stderr
 
@@ -285,10 +289,20 @@ function Get-ServerPid {
   $t = ([IO.File]::ReadAllText($SPid)).Trim()
   if ($t -match '^[0-9]+$') { [int]$t } else { $null }
 }
-function Test-PidAlive {
+function Get-StartKey([Diagnostics.Process]$Process) { "$($Process.Id) $($Process.StartTime.ToFileTimeUtc())" }
+function Test-PidAlive {   # does the pid file name our server, and does it run? Not when another program has that pid now
   $id = Get-ServerPid
   if ($null -eq $id) { return $false }
-  try { $p = [Diagnostics.Process]::GetProcessById($id); -not $p.HasExited } catch { $false }
+  try {
+    $p = [Diagnostics.Process]::GetProcessById($id)
+    if ($p.HasExited) { return $false }
+    $key = Get-StartKey $p
+    $recorded = if (Test-Path -LiteralPath $SStart -PathType Leaf) { ([IO.File]::ReadAllText($SStart)).Trim() } else { '' }
+    if ($recorded.StartsWith("$id ")) { return $recorded -ceq $key }
+    # no start time for this pid (a launcher before #326 wrote it): our cmd writes to this server.out
+    $line = (Get-CimInstance Win32_Process -Filter "ProcessId=$id" -Property CommandLine).CommandLine
+    [bool]$line -and $line.Contains("> `"$SOut`"", [StringComparison]::OrdinalIgnoreCase)
+  } catch { $false }   # gone, or not ours to look at
 }
 function Get-PortHolder {   # who listens on $Port, for a message; '' when nobody does
   $id = if ($IsWindows) { @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | ForEach-Object OwningProcess)[0] }
@@ -341,7 +355,7 @@ function Show-VersionNote {   # the launcher has a newer lisp-mcp than the runni
 function Lock-Server {   # a directory lock; one older than START_TIMEOUT + 30 s is stale
   $waited = 0
   while ($true) {
-    try { $null = New-Item -ItemType Directory -Path $SLock -ErrorAction Stop; return $true } catch { }
+    if (New-LockDirectory $SLock "pid.$PID") { return $true }
     $l = Get-Item -LiteralPath $SLock -ErrorAction SilentlyContinue
     if ($l -and $l.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddSeconds( - ($StartTimeout + 30))) { Remove-Item -Force -Recurse -LiteralPath $SLock -ErrorAction SilentlyContinue; continue }
     Start-Sleep -Milliseconds 250; $waited++
@@ -372,7 +386,7 @@ function Start-Locked {   # Start-Server's work, under the lock
   # no live server of ours: a listener on the port would fail the new one (a stopped one may take a moment)
   for ($i = 0; $i -lt 12 -and ($holder = Get-PortHolder); $i++) { Start-Sleep -Milliseconds 250 }
   if ($holder) { Write-ServerErr "lisp-mcp: port $Port is held by $holder; nothing started"; return 1 }
-  Remove-Item -Force -LiteralPath $SPid -ErrorAction SilentlyContinue   # stale: the process is gone
+  Remove-Item -Force -LiteralPath $SPid, $SStart -ErrorAction SilentlyContinue   # stale: the process is gone, or not ours
   if ($Source -cne 'checkout' -and -not $env:LISP_MCP_BIN) {
     $w = [IO.StreamWriter]::new($SLog, $true); $w.AutoFlush = $true
     $old = [Console]::Error; [Console]::SetError($w)
@@ -397,6 +411,7 @@ function Start-Locked {   # Start-Server's work, under the lock
   $line = "$(ConvertTo-ArgLine (@($exe) + $argv)) > `"$SOut`" 2>&1 & > `"$SExit`" call echo %^errorlevel%"
   try { $p = Start-Process -FilePath $env:ComSpec -ArgumentList "/d /s /c `"$line`"" -WindowStyle Hidden -PassThru -ErrorAction Stop }
   catch { Write-ServerErr "lisp-mcp: cannot start ${exe}: $($_.Exception.Message)"; return 1 }
+  try { [IO.File]::WriteAllText($SStart, "$(Get-StartKey $p)`n") } catch { }   # before the pid; none when it has ended already
   [IO.File]::WriteAllText($SPid, "$($p.Id)`n"); [IO.File]::WriteAllText($SPort, "$Port`n"); [IO.File]::WriteAllText($SVer, "$Version`n")
   if (Wait-Up $StartTimeout) { return 0 }
   Write-ServerErr "lisp-mcp: the server did not answer within ${StartTimeout}s; see $SLog and $SOut"
@@ -418,13 +433,13 @@ function Get-ProcessTree([int]$Id) {   # $Id and what it started, as Process obj
 }
 
 function Stop-Server {
-  if (-not (Test-PidAlive)) { Remove-Item -Force -LiteralPath $SPid -ErrorAction SilentlyContinue; 'lisp-mcp: not running'; return 0 }
+  if (-not (Test-PidAlive)) { Remove-Item -Force -LiteralPath $SPid, $SStart -ErrorAction SilentlyContinue; 'lisp-mcp: not running'; return 0 }
   $id = Get-ServerPid
   # the tree is read first: Kill($true) goes from the top down, and an image's ros.exe ends by itself
   # once the one above it is gone, so its Lisp was not found and lived on for a minute
   foreach ($p in @(Get-ProcessTree $id)) { try { $p.Kill() } catch { } }
   for ($i = 0; $i -lt 40 -and (Test-PidAlive); $i++) { Start-Sleep -Milliseconds 250 }
-  Remove-Item -Force -LiteralPath $SPid, $SExit -ErrorAction SilentlyContinue   # asked for: no crash to tell of
+  Remove-Item -Force -LiteralPath $SPid, $SStart, $SExit -ErrorAction SilentlyContinue   # asked for: no crash to tell of
   Write-Note "stopped pid $id"
   "lisp-mcp: stopped pid $id"
   0
@@ -432,7 +447,7 @@ function Stop-Server {
 
 function Show-ServerStatus {
   if (Test-ServerUp) {
-    $id = Get-ServerPid
+    $id = if (Test-PidAlive) { Get-ServerPid }
     "lisp-mcp $(Get-RunningVersion): up on http://127.0.0.1:$Port/ (/mcp, /code, /image), pid $(if ($null -ne $id) { $id } else { '?' })"
     "  log $SLog; token $SToken; roots $($ServerRoots -join '; ')"
     Show-VersionNote

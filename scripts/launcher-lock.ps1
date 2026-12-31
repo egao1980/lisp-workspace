@@ -8,6 +8,16 @@
 #
 # The lock is a directory holding pid.N, its owner. A waiter takes it over when that process is
 # gone, so a killed build blocks nobody (lisp-workspace#228, #304).
+#
+#   New-LockDirectory PATH
+#       make the directory; $true for exactly one of several callers. New-Item looks first and
+#       creates then, so two callers at once both got the lock (#327); a rename is one step.
+
+function New-LockDirectory([string]$Path) {
+  $mine = "$Path.new.$([Guid]::NewGuid().ToString('N'))"
+  try { $null = [IO.Directory]::CreateDirectory($mine); [IO.Directory]::Move($mine, $Path); $true }
+  catch { try { [IO.Directory]::Delete($mine) } catch { }; $false }
+}
 
 function Remove-StaleLock([string]$Tool, [string]$Bin) {   # remove the lock of a build that is gone; $false when it still counts
   $lock = "$Bin.lock"
@@ -36,7 +46,7 @@ function Invoke-WithBuildLock([string]$Tool, [string]$Bin, [scriptblock]$Work) {
   $dir = Split-Path -Parent $Bin
   try { $null = New-Item -ItemType Directory -Force -Path $dir -ErrorAction Stop } catch { [Console]::Error.WriteLine("${Tool}: cannot create $dir"); return 1 }
   while ($true) {
-    try { $null = New-Item -ItemType Directory -Path $lock -ErrorAction Stop; break } catch { }
+    if (New-LockDirectory $lock) { break }
     # no lock there: the directory is not writable, waiting would never end
     if (-not (Test-Path -LiteralPath $lock -PathType Container)) { [Console]::Error.WriteLine("${Tool}: cannot write to $dir"); return 1 }
     if (Remove-StaleLock $Tool $Bin) { continue }

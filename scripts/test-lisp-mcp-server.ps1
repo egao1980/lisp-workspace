@@ -57,6 +57,15 @@ function Invoke-L { $out = & $Pwsh -NoProfile -NonInteractive -File $L @args 2>&
 function Get-Starts { if (Test-Path -LiteralPath "$T/starts") { @(Get-Content -LiteralPath "$T/starts").Count } else { 0 } }
 
 try {
+  # the start lock and the build lock: one of several callers at once gets it (#327)
+  $lockFile = Join-Path $PSScriptRoot 'launcher-lock.ps1'
+  $won = 1..60 | ForEach-Object {
+    $dir = "$T/lock$_"; $gate = [Threading.Barrier]::new(4)
+    @(1..4 | ForEach-Object -ThrottleLimit 4 -Parallel { . $using:lockFile; ($using:gate).SignalAndWait(); New-LockDirectory $using:dir } | Where-Object { $_ }).Count
+  }
+  Check 'four callers at once: one gets the lock, 60 times' { @($won | Where-Object { $_ -eq 1 }).Count -eq 60 }
+  Check 'and the others leave nothing' { @(Get-ChildItem -LiteralPath $T -Filter 'lock*.new.*').Count -eq 0 }
+
   # three at once
   $jobs = 1..3 | ForEach-Object { Start-ThreadJob -ScriptBlock { & $using:Pwsh -NoProfile -NonInteractive -File $using:L server start *> $null; $LASTEXITCODE } }
   $codes = @($jobs | Wait-Job | Receive-Job)

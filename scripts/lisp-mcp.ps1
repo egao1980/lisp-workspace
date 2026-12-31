@@ -355,7 +355,7 @@ function Show-VersionNote {   # the launcher has a newer lisp-mcp than the runni
 function Lock-Server {   # a directory lock; one older than START_TIMEOUT + 30 s is stale
   $waited = 0
   while ($true) {
-    if (New-LockDirectory $SLock) { return $true }
+    if (New-LockDirectory $SLock "pid.$PID") { return $true }
     $l = Get-Item -LiteralPath $SLock -ErrorAction SilentlyContinue
     if ($l -and $l.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddSeconds( - ($StartTimeout + 30))) { Remove-Item -Force -Recurse -LiteralPath $SLock -ErrorAction SilentlyContinue; continue }
     Start-Sleep -Milliseconds 250; $waited++

@@ -7,7 +7,8 @@
 #   scripts/test-lisp-mcp-server.sh
 #
 # Checks: three starts at once start one server; status; headers JSON (token,
-# root); a stale pid file; a version newer than the running server is told,
+# root); a stale pid file, also one whose pid now belongs to another program
+# (#326); a version newer than the running server is told,
 # not acted on; stop; the token file is 0600; the reason of an exit is kept; a busy
 # server and a taken port.
 set -euo pipefail
@@ -16,6 +17,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$(mktemp -d "${TMPDIR:-/tmp}/lisp-mcp-server.XXXXXX")"
 cleanup() {
   [[ -s "$T/state/server.pid" ]] && kill "$(cat "$T/state/server.pid")" 2>/dev/null || true
+  [[ -z "${decoy:-}" ]] || kill "$decoy" 2>/dev/null || true
   rm -rf "$T"
 }
 trap cleanup EXIT
@@ -35,7 +37,7 @@ echo "start \$*" >>"$T/starts"
 sleep 0.5   # a real start takes a moment: the racers must wait, not start more
 exec perl -MIO::Socket::INET -e '
   my \$s = IO::Socket::INET->new(Listen => 5, LocalAddr => "127.0.0.1:$PORT", ReuseAddr => 1) or die;
-  while (my \$c = \$s->accept) { exit 7 if -e "$T/crash"; select(undef, undef, undef, 0.1) while -e "$T/hang"; my \$r = <\$c>; print \$c "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nlisp-mcp \$ENV{FAKE_VERSION}\n"; close \$c }'
+  while (my \$c = \$s->accept) { exit 7 if -e "$T/crash"; select(undef, undef, undef, 0.1) while -e "$T/hang"; my \$r = <\$c>; print \$c "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nlisp-mcp \$ENV{FAKE_VERSION}\n"; close \$c }' -- "\$@"   # its command line, as the real one keeps it
 EOF
 chmod +x "$LISP_MCP_BIN"
 export FAKE_VERSION=9.9.9
@@ -84,6 +86,43 @@ check "LISP_MCP_SAVE_IDLE=off: images stay in memory" bash -c "! tail -1 '$T/sta
 unset LISP_MCP_INDEX_CACHE LISP_MCP_ORPHAN_TIMEOUT LISP_MCP_SAVE_IDLE
 check "headers while up print only JSON" bash -c "'$L' server headers | head -c1 | grep -q '{'"
 "$L" server stop >/dev/null
+
+# the pid in server.pid now belongs to another program (#326): the decoy
+sleep 600 & decoy=$!
+reuse() {  # reuse RECORD: server.pid names the decoy, server.start says RECORD (nothing: no file)
+  echo "$decoy" >"$T/state/server.pid"
+  if [[ -n "$1" ]]; then echo "$1" >"$T/state/server.start"; else rm -f "$T/state/server.start"; fi
+}
+count() { wc -l <"$T/starts" | tr -d ' '; }
+export LISP_MCP_START_TIMEOUT=5
+for record in "" "$decoy 1"; do
+  name="reused pid, no start time recorded"; [[ -z "$record" ]] || name="reused pid, another start time recorded"
+  reuse "$record"
+  rc=0; out="$("$L" server status)" || rc=$?
+  check "$name: status says down" bash -c "[[ $rc == 1 && '$out' == *'down on port'* ]]"
+  check "$name: stop says not running" bash -c "'$L' server stop | grep -q 'not running'"
+  check "$name: stop drops the pid file" test ! -e "$T/state/server.pid"
+  check "$name: stop kills nothing" kill -0 "$decoy"
+  reuse "$record"; n="$(count)"
+  check "$name: start starts" bash -c "'$L' server start >/dev/null && [[ \$(wc -l <'$T/starts') -eq $((n + 1)) ]]"
+  "$L" server stop >/dev/null; reuse "$record"; n="$(count)"
+  check "$name: restart starts" bash -c "'$L' server restart >/dev/null && [[ \$(wc -l <'$T/starts') -eq $((n + 1)) ]]"
+  check "$name: start and restart kill nothing" kill -0 "$decoy"
+  server="$(cat "$T/state/server.pid")"
+  reuse "$record"
+  check "$name: status of a server that is up does not claim it" bash -c "'$L' server status | grep -q 'pid ?'"
+  [[ "$server" == "$decoy" ]] || kill "$server" 2>/dev/null || true
+  sleep 0.5
+done
+# a server started by an older launcher has no server.start: still known by its command line
+"$L" server start >/dev/null || true
+rm -f "$T/state/server.start"; touch "$T/hang"
+rc=0; "$L" server status >/dev/null || rc=$?
+check "a server of an older launcher that does not answer is not down (exit 3)" test "$rc" = 3
+rm -f "$T/hang"
+check "and stop ends it" bash -c "'$L' server stop | grep -q stopped && ! '$L' server status >/dev/null"
+check "the other program is still there at the end" kill -0 "$decoy"
+export LISP_MCP_START_TIMEOUT=20
 
 # headers when down: start in the background, JSON at once
 check "headers when down start it" bash -c "'$L' server headers >/dev/null && sleep 1 && '$L' server status >/dev/null"
